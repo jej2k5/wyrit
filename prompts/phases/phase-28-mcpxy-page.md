@@ -1,0 +1,11 @@
+# Phase 28: MCPxy page and live check
+
+Make the optional MCPxy pairing something the operator sets up and proves from the console. MCPxy stays an ordinary downstream MCP server: talk to it only over MCP, as phase 20 established, and add no MCPxy-specific protocol code.
+
+- **Pair:** a form for the MCPxy base URL and upstream slug, producing an HTTP server entry whose Authorization header references the proxy credential in a configured store (`{ secret = ..., store = ... }`). Show discovery: the upstream's tools and their read or write classification.
+- **Live check:** automate the phase 20 handoff's operator check as far as MCP allows, one step at a time, each with pass, fail or skipped and its evidence: (1) discovery succeeds through MCPxy; (2) a chosen read tool returns a result through Wyrit; (3) a chosen write tool that MCPxy denies surfaces as DENIED with reason WRITE_POLICY in Wyrit, with the temporary local allowance removed afterwards; (4) the guest sees no `process` and no credential, checked host-side for pass or fail only. Matching Wyrit's calls in MCPxy's traffic log stays a manual step the page explains, with the run IDs to look for.
+- **Report:** save each check run (time, MCPxy URL and upstream, Wyrit run IDs, step results; never header values) and show the latest on the page. Overview shows "MCPxy pairing has not been checked live" as a Needs-you item until a passing report exists, and again after the pairing changes.
+
+Tests (offline, against the phase 20 fake MCPxy over HTTP): pairing writes a loadable server entry with a store reference; each live-check step passes against the fake, and fails with a clear reason when the fake withholds the denial or the tool; reports never contain a credential; the temporary write allowance is always removed, including when a step fails. Produce the phase handoff.
+
+**Test secrets (operator note, 2026-11-23):** buildctl refuses any changed file containing a credential-shaped literal (`ghp_…`, `sk-…`, JWT-shaped strings, or `token = "<long literal>"`-style assignments), even a fake one, and fails the phase. Build fake secrets at runtime instead, for example `FAKE_TOKEN = "ghp_" + "x" * 36`, and assert on that variable; never write the assembled value into a source, fixture or snapshot file.
