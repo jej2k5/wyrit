@@ -8,6 +8,13 @@ call_timeout = 5.0        # Seconds per capability call
 max_calls = 32
 max_output_bytes = 16384  # Per capability response and final return value
 
+[credentials]
+default = "auto"  # Use the desktop store for this platform.
+
+# [credentials.stores.work]
+# type = "keychain"  # Or libsecret on Linux, or wincred on Windows.
+# cache_seconds = 300  # Maximum permitted cache lifetime. Desktop lookups run at each connection.
+
 [servers]
 
 # [servers.local]
@@ -36,6 +43,8 @@ max_output_bytes = 16384  # Per capability response and final return value
 #
 # [servers.remote.headers]
 # Authorization = { env = "MCP_API_TOKEN", prefix = "Bearer " }
+# Or use Authorization = { secret = "github", prefix = "Bearer " }
+# Include store = "work" in the reference to select that configured store.
 
 # Optional MCPxy pairing over Streamable HTTP. Replace the host and upstream slug.
 # [servers.mcpxy]

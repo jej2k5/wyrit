@@ -86,7 +86,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         nonce = nonce or secrets.token_urlsafe(24)
         if isinstance(content, dict):
             if (contains_credential(content)
-                    or _contains_secret(content, self.server.configuration.secrets.copy())):
+                    or _contains_secret(content, self.server.configuration.secrets.copy()
+                                        | self.server.configuration.host._secrets)):
                 status, content = 400, {"error": "Remove sensitive data from the configuration or downstream metadata."}
             content = json.dumps(content).encode()
         self.send_response(status)

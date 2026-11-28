@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
+from .credentials import Credentials, DESKTOP_TYPES, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
@@ -29,7 +30,7 @@ class ServerConfig:
     command: str | None = None
     args: tuple[str, ...] = ()
     url: str | None = None
-    headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    headers: tuple[tuple[str, str | Reference], ...] = field(default=(), repr=False)
     limits: dict = field(default_factory=dict, compare=False)
     deny_writes: bool = True
     capabilities: dict = field(default_factory=dict)
@@ -50,6 +51,7 @@ class HostConfig:
     limits: dict = field(default_factory=dict)
     ledger_path: Path | None = None
     recipes_path: Path | None = None
+    credentials: Credentials = field(default_factory=Credentials)
 
     def budgets(self):
         return RunBudgets(dict(self.limits), {s.namespace: dict(s.limits) for s in self.servers})
@@ -100,7 +102,42 @@ def _require_https_for_headers(url, headers, location):
         raise ConfigError(f"{location}.headers: credential headers require HTTPS")
 
 
-def _headers(table, location, environ, secrets, *, enabled):
+def _credentials(table):
+    _keys(table, {"default", "stores"}, "credentials")
+    stores = table.get("stores", {})
+    if not isinstance(stores, dict):
+        raise ConfigError("credentials.stores: expected a table")
+    definitions = []
+    for name, settings in stores.items():
+        location = f"credentials.stores.{name!r}"
+        if name == "auto" or not valid_name(name):
+            raise ConfigError("credentials.stores: invalid store name")
+        _keys(settings, {"type", "cache_seconds"}, location)
+        kind = settings.get("type")
+        if kind not in DESKTOP_TYPES:
+            raise ConfigError(f"{location}.type: expected keychain, libsecret or wincred")
+        seconds = settings.get("cache_seconds", 300)
+        if type(seconds) not in (int, float) or not 0 <= seconds <= 2**53 - 1:
+            raise ConfigError(f"{location}.cache_seconds: expected nonnegative seconds")
+        definitions.append((name, StoreConfig(kind, seconds)))
+    default = table.get("default", "auto")
+    if default != "auto" and (not valid_name(default) or default not in stores):
+        raise ConfigError("credentials.default: expected auto or a configured store name")
+    return Credentials(default, tuple(sorted(definitions)))
+
+
+def _reference(reference, location, credentials):
+    if (not valid_name(reference.name) or not isinstance(reference.prefix, str)
+            or not re.fullmatch(r"[ -~]*", reference.prefix)):
+        raise ConfigError(f"{location}: invalid credential name or prefix")
+    if reference.store is not None and (
+        not valid_name(reference.store)
+        or reference.store not in dict(credentials.stores) and reference.store != "auto"
+    ):
+        raise ConfigError(f"{location}.store: expected a configured store name or auto")
+
+
+def _headers(table, location, environ, secrets, credentials, *, enabled):
     if not isinstance(table, dict):
         raise ConfigError(f"{location}: expected a table")
     headers = {}
@@ -113,7 +150,13 @@ def _headers(table, location, environ, secrets, *, enabled):
             raise ConfigError(f"{header}: duplicate HTTP header")
         names.add(name.lower())
         if isinstance(reference, str):
-            raise ConfigError(f"{header}: use an environment reference for the header value")
+            raise ConfigError(f"{header}: use a credential or environment reference for the header value")
+        if isinstance(reference, dict) and "secret" in reference:
+            _keys(reference, {"secret", "store", "prefix"}, header)
+            selection = Reference(reference["secret"], reference.get("store"), reference.get("prefix", ""))
+            _reference(selection, header, credentials)
+            headers[name] = selection
+            continue
         _keys(reference, {"env", "prefix"}, header)
         env = reference.get("env")
         if not isinstance(env, str) or not _ENV_NAME.fullmatch(env):
@@ -157,7 +200,7 @@ def _write_policy(table, location, expose):
     }
 
 
-def _server(name, table, environ, secrets):
+def _server(name, table, environ, secrets, credentials, *, resolve_environment=None):
     location = f"servers.{name!r}"
     common = {"namespace", "transport", "expose", "exclude", "limits", "deny_writes", "capabilities", "enabled"}
     enabled = table.get("enabled", True)
@@ -204,21 +247,25 @@ def _server(name, table, environ, secrets):
             raise ConfigError(f"{location}.url: expected a valid HTTP(S) URL without userinfo or a fragment")
         header_table = table.get("headers", {})
         _require_https_for_headers(url, header_table, location)
-        headers = _headers(header_table, f"{location}.headers", environ, secrets, enabled=enabled)
+        headers = _headers(
+            header_table, f"{location}.headers", environ, secrets, credentials,
+            enabled=enabled if resolve_environment is None else resolve_environment,
+        )
         return ServerConfig(name, namespace, transport, expose, url=url,
                             headers=headers, limits=limits, enabled=enabled, exclude=tuple(exclude), **policy)
     raise ConfigError(f"{location}.transport: expected 'stdio' or 'http'")
 
 
-def load_config(path) -> HostConfig:
-    """Read TOML and resolve header references using the current environment."""
+def load_config(path, *, resolve_environment=True, test_server=None) -> HostConfig:
+    """Read TOML and resolve legacy environment references."""
     try:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except OSError:
         raise ConfigError("config: could not read the TOML file") from None
     except ValueError:
         raise ConfigError("config: invalid TOML") from None
-    _keys(data, {"servers", "limits", "ledger_path", "recipes_path"}, "config")
+    _keys(data, {"servers", "limits", "ledger_path", "recipes_path", "credentials"}, "config")
+    credentials = _credentials(data.get("credentials", {}))
     limits = _limits(data.get("limits", {}), "config.limits")
     path_value = data.get("ledger_path")
     ledger_path = Path(path).absolute().parent / _ledger_path(path_value) if path_value is not None else None
@@ -237,12 +284,15 @@ def load_config(path) -> HostConfig:
     namespaces = set()
     servers = []
     for name, table in tables.items():
-        server = _server(name, table, environ, secrets)
+        resolve = None if resolve_environment else False
+        if test_server is not None:
+            resolve = name == test_server
+        server = _server(name, table, environ, secrets, credentials, resolve_environment=resolve)
         if server.namespace in namespaces:
             raise ConfigError(f"servers.{name!r}.namespace: duplicate namespace")
         namespaces.add(server.namespace)
         servers.append(server)
-    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, recipes_path)
+    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, recipes_path, credentials)
 
 
 def validate_config(config):
@@ -252,6 +302,8 @@ def validate_config(config):
             or any(not isinstance(secret, str) or not secret for secret in config.secrets)):
         raise ConfigError("config: expected a resolved HostConfig")
     _limits(config.limits, "config.limits")
+    if not isinstance(config.credentials, Credentials):
+        raise ConfigError("config.credentials: expected credential store configuration")
     if config.ledger_path is not None:
         if not isinstance(config.ledger_path, Path):
             raise ConfigError("config.ledger_path: expected a resolved path")
@@ -289,14 +341,16 @@ def validate_config(config):
                 if not isinstance(header, tuple) or len(header) != 2:
                     raise ConfigError("config.servers: invalid resolved HTTP header")
                 name, value = header
-                if (not isinstance(name, str) or not _HEADER_NAME.fullmatch(name)
-                        or name.lower() in header_names or not isinstance(value, str)
-                        or not re.fullmatch(r"[ -~]+", value) or value != value.strip()
-                        or not any(value.endswith(secret) for secret in config.secrets)):
+                if (not isinstance(name, str) or not _HEADER_NAME.fullmatch(name) or name.lower() in header_names):
                     raise ConfigError("config.servers: invalid resolved HTTP header")
                 header_names.add(name.lower())
+                if isinstance(value, Reference):
+                    _reference(value, "config.servers.headers", config.credentials)
+                elif (not isinstance(value, str) or not re.fullmatch(r"[ -~]+", value)
+                      or value != value.strip() or not any(value.endswith(secret) for secret in config.secrets)):
+                    raise ConfigError("config.servers: invalid resolved HTTP header")
         else:
             raise ConfigError("config.servers: invalid resolved transport")
-        _server(server.name, table, {}, set())
+        _server(server.name, table, {}, set(), config.credentials)
         if server.transport == "http":
             _require_https_for_headers(server.url, server.headers, f"servers.{server.name!r}")

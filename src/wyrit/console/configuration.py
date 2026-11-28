@@ -112,7 +112,7 @@ class Configuration:
                 "settings": settings,
                 "health": health.status if health else ("pending" if server.enabled else "disabled"),
                 "reason": health.reason if health else None,
-                "headers": {name: bool(os.environ.get(ref["env"]))
+                "headers": {name: bool(os.environ.get(ref["env"])) if "env" in ref else None
                             for name, ref in settings.get("headers", {}).items()},
                 "tools": [
                     dict(definitions[name].to_dict() if name in definitions else {},
@@ -166,8 +166,9 @@ class Configuration:
             self._edit_server(action, request, name, servers, server)
 
         self._remember_secrets(data)
-        if contains_credential(data) or _contains_secret(data, self.secrets) or _contains_secret(original.decode(), self.secrets):
-            raise ConfigError("Remove literal credentials and use environment references.")
+        secrets = self.secrets | self.host._secrets
+        if contains_credential(data) or _contains_secret(data, secrets) or _contains_secret(original.decode(), secrets):
+            raise ConfigError("Remove literal credentials and use credential or environment references.")
         if action == "test":
             server = self._server(servers, name)
             if server.get("enabled") is False:
@@ -179,7 +180,7 @@ class Configuration:
             if action == "test":
                 server = next(server for server in config.servers if server.name == name)
                 try:
-                    tools = self.host.test_connection(server, config.secrets)
+                    tools = self.host.test_connection(server, config.secrets, config.credentials)
                 except Exception:
                     raise ConfigError("Connection test failed. Check the transport, credentials and exposed tool names.") from None
                 return {"message": f"Connection succeeded. Discovered {len(tools)} tools."}

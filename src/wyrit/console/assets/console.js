@@ -137,7 +137,8 @@ function renderServers() {
     if (server.reason) connection.append(node("div", server.reason + ". Check the endpoint or executable.", "prose"));
     for (const [name, present] of Object.entries(server.headers)) {
       const reference = server.settings.headers[name];
-      connection.append(node("div", name + " · " + reference.env + " · " + (present ? "Set" : "Missing")));
+      const status = present === null ? (reference.store ?? "Default store") : (present ? "Set" : "Missing");
+      connection.append(node("div", name + " · " + (reference.env ?? reference.secret) + " · " + status));
     }
     const tools = node("div", server.tools.map(tool => tool.name).join(", ") || "—", "mono");
     const actions = node("div", undefined, "actions");
@@ -169,14 +170,33 @@ function addHeader(name = "", reference = {}, presence = "") {
     return input;
   }
   const header = field("Header name", name, true);
-  const env = field("Environment variable", reference.env ?? "", true);
+  const modeLabel = node("label", "Reference source");
+  const mode = document.createElement("select");
+  for (const [value, label] of [["env", "Environment variable"], ["secret", "Credential store"]]) {
+    const option = node("option", label);
+    option.value = value;
+    mode.append(option);
+  }
+  mode.value = "secret" in reference ? "secret" : "env";
+  modeLabel.append(mode);
+  row.append(modeLabel);
+  const env = field("Variable or credential name", reference.env ?? reference.secret ?? "", true);
+  const store = field("Store (optional)", reference.store ?? "", false);
   field("Prefix (optional)", reference.prefix ?? "", false);
   const status = node("span", presence);
   status.setAttribute("role", "status");
+  function syncReference() {
+    store.parentElement.hidden = mode.value !== "secret";
+  }
+  mode.addEventListener("change", () => {
+    status.textContent = "";
+    syncReference();
+  });
+  syncReference();
   env.addEventListener("input", () => { status.textContent = ""; });
   env.addEventListener("change", async () => {
     const value = env.value;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value.trim())) return;
+    if (mode.value !== "env" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value.trim())) return;
     try {
       const result = await request("/api/config", {action: "header_status", env: value.trim()});
       if (env.value === value) status.textContent = result.present ? "Set" : "Missing";
@@ -215,7 +235,8 @@ function openEditor(server) {
   fields.args.value = JSON.stringify(edited.args ?? []);
   document.getElementById("header-rows").replaceChildren();
   for (const [name, reference] of Object.entries(edited.headers ?? {})) {
-    addHeader(name, reference, server.headers[name] ? "Set" : "Missing");
+    const present = server.headers[name];
+    addHeader(name, reference, present === null ? "" : (present ? "Set" : "Missing"));
   }
   fields.expose.value = JSON.stringify(edited.expose ?? "all");
   fields.enabled.checked = edited.enabled !== false;
@@ -241,11 +262,13 @@ function serverRequest(action) {
     const headers = [];
     const names = new Set();
     for (const row of document.querySelectorAll("#header-rows > div")) {
-      const [name, variable, prefix] = row.querySelectorAll("input");
+      const [name, variable, store, prefix] = row.querySelectorAll("input");
+      const source = row.querySelector("select").value;
       const key = name.value.trim();
       if (names.has(key.toLowerCase())) throw new Error("Use each header name once.");
       names.add(key.toLowerCase());
-      const reference = {env: variable.value.trim()};
+      const reference = {[source]: variable.value.trim()};
+      if (source === "secret" && store.value.trim()) reference.store = store.value.trim();
       if (prefix.value) reference.prefix = prefix.value;
       headers.push([key, reference]);
     }

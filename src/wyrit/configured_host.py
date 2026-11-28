@@ -1,8 +1,10 @@
 """Own configured downstream transports and sessions in the trusted host."""
 
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import timedelta
+import logging
 from os import PathLike
 import subprocess
 from sqlite3 import Error as StorageError
@@ -20,11 +22,70 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, sidecar
+from .credentials import CredentialError, Credentials, Reference
 from .host_config import ConfigError, ServerConfig, load_config, validate_config
 from .invocation import CallError
 from .ledger import append_record, default_ledger_path, open_ledger
 from .mcp_adapter import MCPAdapter, _contains_secret
 from .recipes import Recipes
+
+
+_credential_session = ContextVar("wyrit_credential_session", default=False)
+_log_lock = Lock()
+_log_factory = None
+
+
+@contextmanager
+def _private_transport():
+    # The SDK can log raw wire data, including malformed replies. Its worker
+    # tasks inherit this context when the credential-bearing session starts.
+    global _log_factory
+    with _log_lock:
+        current = logging.getLogRecordFactory()
+        if current is not _log_factory:
+            def factory(name, level, path, line, message, args, exc_info, func=None, sinfo=None, **kwargs):
+                if _credential_session.get():
+                    message, args, exc_info, sinfo = "Credential session activity", (), None, None
+                return current(name, level, path, line, message, args, exc_info, func, sinfo, **kwargs)
+
+            _log_factory = factory
+            logging.setLogRecordFactory(factory)
+    scope = _credential_session.set(True)
+    try:
+        yield
+    finally:
+        _credential_session.reset(scope)
+
+
+def _uses_store(server):
+    return any(isinstance(value, Reference) for _, value in server.headers)
+
+
+async def _resolve_headers(server, credentials):
+    if not _uses_store(server):
+        return server, frozenset(value for _, value in server.headers)
+
+    def resolve():
+        headers, secrets = [], set()
+        for name, value in server.headers:
+            if isinstance(value, Reference):
+                raw, value = credentials.resolve(value)
+                secrets.add(raw)
+            headers.append((name, value))
+            secrets.add(value)
+        return replace(server, headers=tuple(headers)), frozenset(secrets)
+
+    return await anyio.to_thread.run_sync(resolve)
+
+
+class ConnectionTestError(RuntimeError):
+    """Report the transport error class without attaching the SDK message."""
+
+    def __init__(self, error):
+        while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+            error = error.exceptions[0]
+        self.error_class = type(error).__name__
+        super().__init__(self.error_class)
 
 
 async def _check_http_response(response):
@@ -149,7 +210,7 @@ class ServerHealth:
 
 
 class _Server:
-    def __init__(self, config: ServerConfig):
+    def __init__(self, config: ServerConfig, credentials: Credentials):
         self.config = replace(config, capabilities={
             name: dict(policy) for name, policy in config.capabilities.items()
         })
@@ -160,6 +221,8 @@ class _Server:
         self.discovered = ()
         self.session_id = uuid4().hex
         self.health_record = None
+        self.credentials = credentials
+        self.active_secrets = frozenset()
 
 
 class ConfiguredHost:
@@ -170,7 +233,7 @@ class ConfiguredHost:
         self._lock = Lock()
         self._reload_lock = Lock()
         self._servers = {}
-        self._secrets = frozenset()
+        self._env_secrets = frozenset()
         self._closed = False
         self._budgets = RunBudgets()
         self._ledger_path = None
@@ -178,6 +241,11 @@ class ConfiguredHost:
         self._recipes = Recipes()
         self.monitor_id = uuid4().hex
         self.health_record_error = False
+
+    @property
+    def _secrets(self):
+        slots = self._servers
+        return self._env_secrets.union(*(slot.active_secrets for slot in slots.values()))
 
     @property
     def ledger_path(self):
@@ -234,9 +302,8 @@ class ConfiguredHost:
             if self._servers.get(slot.config.name) is slot:
                 self._record_health(slot)
 
-    async def _refresh(self, slot, connection, ready):
+    async def _refresh(self, slot, connection, ready, connection_secrets):
         server = slot.config
-        connection_secrets = self._secrets | frozenset(value for _, value in server.headers)
         while not connection.closed:
             connection.changed = anyio.Event()
             adapter = await MCPAdapter.discover(
@@ -269,26 +336,42 @@ class ConfiguredHost:
             delay = 0.25
             while True:
                 reason = "Downstream connection failed"
+                generation = slot.generation
                 try:
-                    async with _session(slot.config) as connection:
-                        reason = "Downstream tool discovery failed"
-                        try:
-                            await self._refresh(slot, connection, ready)
-                        finally:
-                            connected = slot.health.status == "connected"
-                            if connected:
-                                reason = "Downstream session lost or tool refresh failed"
-                                delay = 0.25
-                            self._update(slot, "down", reason)
+                    reason = await self._connect(slot, ready)
+                except CredentialError as error:
+                    reason = str(error)
                 except Exception:
                     # Transport and SDK exceptions can contain credentials.
                     pass
                 finally:
                     self._update(slot, "down", reason)
                     ready.set()
+                if slot.generation != generation:
+                    delay = 0.25
                 await anyio.sleep(delay)
                 delay = min(2, delay * 2)
                 self._update(slot, "connecting", reason)
+
+    async def _connect(self, slot, ready):
+        with _private_transport() if _uses_store(slot.config) else nullcontext():
+            server, secrets = await _resolve_headers(slot.config, slot.credentials)
+            slot.active_secrets = secrets
+            reason = "Downstream connection failed"
+            try:
+                async with _session(server) as connection:
+                    reason = "Downstream tool discovery failed"
+                    try:
+                        await self._refresh(slot, connection, ready, secrets)
+                    finally:
+                        if slot.health.status == "connected":
+                            reason = "Downstream session lost or tool refresh failed"
+                        self._update(slot, "down", reason)
+            except Exception:
+                pass
+            finally:
+                slot.active_secrets = frozenset()
+            return reason
 
     def reload(self, config):
         """Apply a validated HostConfig or load and validate a TOML path."""
@@ -305,9 +388,12 @@ class ConfiguredHost:
                     if not server.enabled:
                         continue
                     slot = old.get(server.name)
-                    new[server.name] = slot if slot and slot.config == server else _Server(server)
+                    reusable = slot and slot.config == server and (
+                        not _uses_store(server) or slot.credentials == config.credentials
+                    )
+                    new[server.name] = slot if reusable else _Server(server, config.credentials)
                 self._servers = new
-                self._secrets = config.secrets
+                self._env_secrets = config.secrets
                 if self._recipes.directory != config.recipes_path:
                     self._recipes = Recipes(config.recipes_path)
                 self._budgets = config.budgets()
@@ -338,20 +424,26 @@ class ConfiguredHost:
                 for name, slot in self._servers.items()
             }
 
-    def test_connection(self, server, secrets):
+    def test_connection(self, server, secrets, credentials=None):
         async def discover():
-            with anyio.fail_after(15):
-                async with _session(server) as connection:
+            with anyio.fail_after(15), (_private_transport() if _uses_store(server) else nullcontext()):
+                resolved, active = await _resolve_headers(server, credentials or Credentials())
+                async with _session(resolved) as connection:
                     adapter = await MCPAdapter.discover(
                         server.namespace, connection, self._portal, exposed_tools=server.selected_tools,
                         excluded_tools=server.exclude,
-                        secrets=lambda: secrets | self._secrets | {value for _, value in server.headers},
+                        secrets=lambda: secrets | self._secrets | active,
                         require_all=True, deny_writes=server.deny_writes,
                         capability_policies=server.capabilities,
                     )
                     return adapter.discovered
 
-        return self._portal.call(discover)
+        try:
+            return self._portal.call(discover)
+        except CredentialError:
+            raise
+        except Exception as error:
+            raise ConnectionTestError(error) from None
 
     def _stop(self, slots):
         slots = tuple(slots)
@@ -509,7 +601,8 @@ class ConfiguredHost:
                         captured = capture_run.sent(key, capability_id, args, secrets | self._secrets)
 
             try:
-                result = adapter.dispatch(capability_id, args, deadline=deadline, admit=admit)
+                with _private_transport() if _uses_store(slot.config) else nullcontext():
+                    result = adapter.dispatch(capability_id, args, deadline=deadline, admit=admit)
             except CallError as error:
                 if error.audit_reason == "CONNECTION_DROP":
                     error.audit_server = slot.config.name
