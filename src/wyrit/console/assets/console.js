@@ -592,6 +592,8 @@ function saveSourceForm(source, reference, close) {
   const name = addField("Name", node("input"));
   name.pattern = "[a-z][a-z0-9\\-]{0,63}";
   const description = addField("Description", node("input"));
+  const operator = addField("Proposed by", node("input"));
+  operator.maxLength = 200;
   const schema = addField("Argument schema", node("textarea"), true);
   schema.value = JSON.stringify({type: "object", properties: {}, additionalProperties: false}, null, 2);
   fields.append(node("p", "Leave the schema as an empty object when the source leaves args unused. You can edit the source and schema to add arguments.", "wide prose muted"));
@@ -611,6 +613,7 @@ function saveSourceForm(source, reference, close) {
     try {
       const result = await request("/api/config", {
         action: "save_captured_source", ...reference, name: name.value, description: description.value,
+        operator: operator.value,
         input_schema: JSON.parse(schema.value), ...(code.value === source ? {} : {source: code.value}),
       });
       message(result.name + " is pending review in " + titles.recipes + ".");
@@ -910,7 +913,7 @@ function renderOverview(data) {
       server: [item.name + " is down.", "Manage servers", "/servers"],
       credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
         "Manage credentials", "/credentials"],
-      recipe: [item.name + " is waiting for review.", "Review recipes", "/recipes"],
+      recipe: [item.name + " is waiting for review.", "Review recipe", "/recipes#recipe-" + item.name],
       writes: [values.writes_denied + (values.writes_denied === 1 ?
         " write was denied today." : " writes were denied today."), "Review write policy", "/policy#policy"],
       failure: [count + " " + runs + " had failures in the last hour.", "Inspect runs", "/runs#run-feed"],
@@ -960,57 +963,94 @@ async function renderRecipes() {
   const {recipes} = await request("/api/recipes");
   const panel = document.getElementById("recipes");
   panel.replaceChildren();
-  if (!recipes.length) panel.append(node("p", "No " + titles.recipes.toLowerCase() + " found.", "prose muted"));
-  const labels = {runnable: "Runnable", pending: "Pending", unapproved: "Unapproved", stale: "Stale"};
+  const labels = {runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
+    rejected: "Rejected", retired: "Retired"};
+  const waiting = new Set(["pending", "unapproved", "stale"]);
   const counts = Object.fromEntries(Object.keys(labels).map(status => [status, 0]));
   for (const recipe of recipes) counts[recipe.state]++;
-  const needsReview = counts.pending + counts.unapproved + counts.stale;
+  const needsReview = recipes.filter(recipe => waiting.has(recipe.state)).length;
   const strip = document.getElementById("health");
   strip.setAttribute("aria-label", titles.recipes + " summary");
   strip.replaceChildren(...Object.entries(labels).map(([status, title]) =>
     node("span", title + " " + counts[status])));
   if (needsReview) strip.append(node("strong", "Needs review " + needsReview, "warn"));
+  const queue = node("section");
+  queue.append(node("h2", "Review queue"));
+  if (!needsReview) queue.append(node("p", "No recipes waiting for review.", "muted"));
+  const library = node("section");
+  library.append(node("h2", "Library"));
+  if (recipes.length === needsReview) library.append(node("p", "No recipes in the library.", "muted"));
+  panel.append(queue, library);
+  let linkedReview;
   for (const recipe of recipes) {
     const detail = node("details", undefined, "recipe-row");
+    detail.id = "recipe-" + recipe.name;
+    const inQueue = waiting.has(recipe.state);
+    if ("#" + detail.id === window.location.hash) {
+      detail.open = true;
+      linkedReview = detail;
+    }
     const summary = node("summary");
     const fields = node("span", undefined, "recipe-fields");
-    const {runs, success_rate, p50_duration, p95_duration} = recipe.stats;
     fields.append(node("strong", recipe.name),
       node("span", labels[recipe.state], recipe.state === "runnable" ? "ok" : "warn"));
-    if (Object.values(recipe.capabilities ?? {}).some(record => record.class === "write")) {
-      fields.append(node("span", "Write", "write-badge"));
-    }
-    fields.append(node("span", runs + (runs === 1 ? " run" : " runs") + " · " +
-      (success_rate == null ? "Success rate —" : (success_rate * 100).toFixed(1) + "% succeeded")));
     if (recipe.reason) fields.append(node("span", recipe.reason, "prose muted wide"));
     if (recipe.description) fields.append(node("span", recipe.description, "prose wide"));
+    if (inQueue && recipe.revision) {
+      const proposal = recipe.proposal;
+      const sourceRun = proposal?.source_run;
+      fields.append(node("span", proposal ?
+        "Proposed by " + proposal.proposed_by + " on " + proposal.proposed_at : "Proposal details unavailable.",
+      "wide muted"));
+      const capabilities = Object.entries(recipe.capabilities).map(([id, record]) => {
+        const classification = recipe.current_capabilities[id]?.class ?? (record.class + ", unavailable");
+        return id + " (" + classification + ")";
+      });
+      fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No capability calls.", "wide mono"));
+      fields.append(node("span", sourceRun ?
+        "Source run " + sourceRun.outcome + " · " + timeLabel(sourceRun.ended_at) + " · " +
+          elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)) : "No source run recorded.", "wide muted"));
+    }
+    if (!inQueue) {
+      const {runs, success_rate, last_run, average_duration} = recipe.stats;
+      fields.append(node("span", runs + (runs === 1 ? " run" : " runs") + " · " +
+        (success_rate == null ? "Success rate —" : (success_rate * 100).toFixed(1) + "% succeeded")),
+      node("span", "Last run " + (last_run == null ? "—" : timeLabel(last_run))),
+      node("span", "Average duration " + (average_duration == null ? "—" : elapsed(average_duration))));
+    }
     summary.append(fields);
     detail.append(summary);
     if (recipe.revision) {
-      if (recipe.approval) {
+      const review = Array.isArray(recipe.reviews) ? recipe.reviews.at(-1) : null;
+      if (review?.action) {
+        const {action, operator, revision, at} = review;
+        detail.append(node("p", "Last review action " + action + " by " + operator + " on " + at),
+          node("p", "Reviewed revision " + revision, "mono prose"));
+      } else if (recipe.approval) {
         detail.append(node("p", "Approval recorded by " + recipe.approval.approved_by +
           " on " + recipe.approval.approved_at));
       }
       detail.append(node("h3", "Source"), node("pre", recipe.source, "run-source"));
-      detail.append(node("h3", "Argument schema"), node("pre", JSON.stringify(recipe.input_schema, null, 2)));
+      detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(recipe.input_schema, null, 2), "run-source"));
       detail.append(node("h3", "Capabilities"), table(["Capability", "Recorded class", "Current class"],
         Object.entries(recipe.capabilities).map(([id, record]) =>
           [capabilityName(id), record.class, recipe.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
       if (recipe.diff) detail.append(node("h3", "Changes since approval"), node("pre", recipe.diff, "run-source"));
-      if (runs) {
-        detail.append(node("p", "p50 " + p50_duration.toFixed(3) + " s · p95 " + p95_duration.toFixed(3) + " s"));
-      }
+      if (inQueue) detail.append(node("p",
+        "Approving lets any agent run this recipe by name under the same sandbox, budgets, and write policy.",
+        "prose"));
       const actions = node("div", undefined, "actions");
       const operator = node("input");
       operator.required = true;
+      operator.maxLength = 200;
       const label = node("label", "Operator label");
       label.append(operator);
-      const update = async (action, payload = {}) => {
-        if (busy) return;
+      const update = async action => {
+        if (busy || !operator.reportValidity()) return;
         busy = true;
         try {
           const result = await request("/api/config", {
-            action, name: recipe.name, revision: recipe.revision, ...payload,
+            action, name: recipe.name, revision: recipe.revision, operator: operator.value,
           });
           await renderRecipes();
           message(result.message);
@@ -1020,19 +1060,21 @@ async function renderRecipes() {
           busy = false;
         }
       };
-      if (recipe.state !== "runnable") {
-        actions.append(label, button("Approve", () => {
-          if (operator.reportValidity()) update("approve_recipe", {operator: operator.value});
-        }, "primary"));
+      actions.append(label);
+      if (inQueue) {
+        const approve = button("Approve", () => update("approve_recipe"), "primary");
+        approve.disabled = Object.values(recipe.current_capabilities).includes(null);
+        actions.append(approve, button("Reject", () => update("reject_recipe")));
+      } else if (recipe.state === "runnable") {
+        actions.append(button("Retire", () => update("retire_recipe")));
+      } else {
+        actions.append(button("Restore to review", () => update("restore_recipe")));
       }
-      if (recipe.approval) actions.append(button("Revoke", () => update("revoke_recipe")));
-      actions.append(button("Delete", () => {
-        if (window.confirm("Delete " + recipe.name + "?")) update("delete_recipe", {confirm: true});
-      }));
       detail.append(actions);
     }
-    panel.append(detail);
+    (inQueue ? queue : library).append(detail);
   }
+  linkedReview?.scrollIntoView();
 }
 
 document.querySelector('[data-target="recipes"]').textContent = titles.recipes;

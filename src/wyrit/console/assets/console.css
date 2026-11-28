@@ -71,6 +71,9 @@ main a { color: var(--accent); }
 #run-feed { border-top: 1px solid var(--line); }
 .run-row { border-bottom: 1px solid var(--line); padding: .5rem .3rem; }
 .run-row[open] { background: var(--panel); }
+#recipes section + section { margin-top: 1.75rem; }
+#recipes h2 { margin-bottom: .6rem; }
+.recipe-row h3 { margin-top: .9rem; }
 .recipe-row { border-bottom: 1px solid var(--line); padding: .6rem .3rem; }
 .recipe-row[open] { background: var(--panel); }
 .recipe-fields { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .9rem; width: calc(100% - 1.5rem); }

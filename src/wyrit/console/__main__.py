@@ -164,7 +164,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         names = {recipe["name"] for recipe in recipes}
         if names:
             for row in read_ledger(host.ledger_path):
-                if row.get("recipe") in names:
+                if row.get("type", "run") == "run" and row.get("recipe") in names:
                     runs[row["recipe"]].append(row)
         for recipe in recipes:
             rows = runs[recipe["name"]]
@@ -175,6 +175,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 if rows else None,
                 "p50_duration": durations[ceil(len(rows) * .5) - 1] if rows else None,
                 "p95_duration": durations[ceil(len(rows) * .95) - 1] if rows else None,
+                "last_run": max((row["ended_at"] for row in rows), default=None),
+                "average_duration": sum(durations) / len(rows) if rows else None,
             }
         return {"recipes": recipes}
 
@@ -250,7 +252,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         configuration = self.server.configuration
         if _contains_secret(list(proposal), configuration.secrets):
             raise ConfigError("Remove sensitive data before submitting for review.")
-        return configuration.host.propose_recipe(*proposal, None)
+        proposer = request.get("operator", "Console operator")
+        if _contains_secret(proposer, configuration.secrets):
+            raise ConfigError("Enter a proposer label without sensitive data.")
+        source_run = {key: record[key] for key in ("outcome", "started_at", "ended_at")}
+        return configuration.host.propose_recipe(*proposal, None, proposed_by=proposer, source_run=source_run)
 
     def do_POST(self):
         if self.path not in {"/api/config", "/api/credentials"}:
@@ -286,7 +292,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         action = request.get("action")
         if action == "save_captured_source":
             return self.save_captured_source(request)
-        if action in {"approve_recipe", "revoke_recipe", "delete_recipe"}:
+        if action in {"approve_recipe", "reject_recipe", "retire_recipe", "restore_recipe",
+                      "revoke_recipe", "delete_recipe"}:
             if action == "delete_recipe" and request.get("confirm") is not True:
                 raise ConfigError("Confirm the deletion.")
             configuration = self.server.configuration

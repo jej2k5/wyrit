@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from anyio import BrokenResourceError, ClosedResourceError, create_task_group, sleep, to_thread
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from .capabilities import Capability, CapabilityRegistry
@@ -162,11 +162,14 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
     if live:
         @server.tool()
         async def propose_recipe(name: str, description: str, input_schema: dict[str, Any],
-                                 source: str) -> dict[str, Any]:
+                                 source: str, ctx: Context) -> dict[str, Any]:
             """Save a new pending recipe for operator review."""
             try:
+                params = ctx.session.client_params
+                proposer = params.clientInfo.name if params is not None else "MCP client"
                 return await to_thread.run_sync(
-                    registry.propose_recipe, name, description, input_schema, source, allowed,
+                    lambda: registry.propose_recipe(name, description, input_schema, source, allowed,
+                                                    proposed_by=proposer),
                 )
             except ConfigError as error:
                 raise ToolError(str(error)) from None

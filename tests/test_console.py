@@ -336,6 +336,10 @@ assert.equal(sentence.textContent, "Peer is down.");
 assert.equal(sentence.className, undefined);
 assert.equal(evidence[0], "h1");
 assert.equal(action.href, "/servers");
+data.attention.push({kind: "recipe", name: "review-me", state: "pending"});
+context.renderOverview(data);
+assert.equal(panels.get("needs-you").children[0].children[1].children.at(-1).href,
+  "/recipes#recipe-review-me");
 """
         result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -347,8 +351,9 @@ assert.equal(action.href, "/servers");
     def test_recipe_review_mutations_and_ledger_stats(self):
         self.path.write_text('recipes_path = "recipes"\nledger_path = "runs.jsonl"\n')
         self.assertEqual(self.change("reload")[0], 200)
+        source = "\n\treturn args;  \n\n"
         self.host.propose_recipe("review-me", "Review this script", {"type": "object"},
-                                 "return args;", None)
+                                 source, None, proposed_by="Agent")
         path = self.directory / "recipes" / "review-me.json"
         original = path.read_bytes()
 
@@ -361,6 +366,8 @@ assert.equal(action.href, "/servers");
         self.assertIn(b'data-page="recipes"', page[1])
         pending = entry()
         self.assertEqual(pending["state"], "pending")
+        self.assertEqual(pending["source"], source)
+        self.assertEqual(pending["proposal"]["proposed_by"], "Agent")
         payload = dict(name="review-me", revision=pending["revision"], operator="Reviewer")
         self.assertEqual(self.request("/api/config", {"action": "approve_recipe", **payload})[0], 403)
         self.assertEqual(path.read_bytes(), original)
@@ -370,13 +377,44 @@ assert.equal(action.href, "/servers");
         self.assertEqual(approved["approval"]["approved_by"], "Reviewer")
         self.assertEqual(path.with_suffix(".json.bak").read_bytes(), original)
         with open_ledger(self.host.ledger_path) as ledger:
-            for started, ended, outcome in [(0, 1, "SUCCESS"), (2, 5, "FAILED")]:
+            for started, ended, outcome in [(2, 5, "FAILED"), (0, 1, "SUCCESS")]:
                 append_record(ledger, {"recipe": "review-me", "outcome": outcome,
-                                       "started_at": started, "ended_at": ended})
+                                       "started_at": started, "ended_at": ended,
+                                       "run_id": str(started), "actions": []})
+            append_record(ledger, {"recipe": "other", "started_at": 0, "ended_at": 20,
+                                   "outcome": "SUCCESS", "run_id": "other", "actions": []})
+            append_record(ledger, {"type": "action", "recipe": "review-me", "outcome": "UNKNOWN",
+                                   "started_at": 0, "ended_at": 30, "run_id": "another", "actions": []})
         self.assertEqual(entry()["stats"], {
             "runs": 2, "success_rate": .5, "p50_duration": 1, "p95_duration": 3,
+            "last_run": 5, "average_duration": 2,
         })
-        payload["revision"] = approved["revision"]
+        for action, before, after in [
+            ("retire", "runnable", "retired"),
+            ("restore", "retired", "pending"),
+            ("reject", "pending", "rejected"),
+            ("restore", "rejected", "pending"),
+            ("approve", "pending", "runnable"),
+        ]:
+            with self.subTest(action=action, before=before):
+                current = entry()
+                self.assertEqual(current["state"], before)
+                payload["revision"] = current["revision"]
+                self.assertEqual(self.change(action + "_recipe", **payload)[0], 200)
+                updated = entry()
+                self.assertEqual(updated["state"], after)
+                self.assertEqual(updated["source"], source)
+                event = updated["reviews"][-1]
+                self.assertEqual(event, {"action": action, "operator": "Reviewer",
+                                         "revision": current["revision"], "at": event["at"]})
+                self.assertTrue(datetime.fromisoformat(event["at"]).utcoffset() is not None)
+                self.assertEqual(self.change(action + "_recipe", **payload)[0], 400)
+                overview = json.loads(self.request("/api/overview")[1])
+                self.assertEqual([item["name"] for item in overview["attention"] if item["kind"] == "recipe"],
+                                 ["review-me"] if after == "pending" else [])
+        self.assertEqual([event["action"] for event in entry()["reviews"]],
+                         ["approve", "retire", "restore", "reject", "restore", "approve"])
+        payload["revision"] = entry()["revision"]
         self.assertEqual(self.request("/api/config", {"action": "revoke_recipe", **payload})[0], 403)
         self.assertEqual(self.change("revoke_recipe", **payload)[0], 200)
         self.assertNotIn("approval", json.loads(path.read_text()))
@@ -574,12 +612,15 @@ assert.equal(action.href, "/servers");
                                      source='return await tools.call("missing.tool", {});')[0], 400)
         self.assertEqual(self.change("save_captured_source", **reference, **proposal,
                                      source="return " + json.dumps(self.server.change_token) + ";")[0], 400)
-        status, reply, _ = self.change("save_captured_source", **reference, **proposal)
+        status, reply, _ = self.change("save_captured_source", **reference, **proposal, operator="Proposer")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(reply), {"name": "captured-run", "state": "pending"})
         recipe, = json.loads(self.request("/api/recipes")[1])["recipes"]
         self.assertEqual(recipe["source"], source)
         self.assertEqual(recipe["input_schema"], proposal["input_schema"])
+        self.assertEqual(recipe["proposal"]["proposed_by"], "Proposer")
+        self.assertEqual(recipe["proposal"]["source_run"],
+                         {"outcome": "SUCCESS", "started_at": 1, "ended_at": 2})
         self.assertNotIn("approval", recipe)
         self.assertEqual(self.change("save_captured_source", **reference, **proposal)[0], 400)
 
@@ -596,18 +637,24 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute() {}
   addEventListener() {}
+  scrollIntoView() { this.scrolled = true; }
 }
 const panels = {recipes: new Element(), health: new Element()};
 const document = {createElement: () => new Element(), getElementById: id => panels[id]};
-const stats = {runs: 2, success_rate: .5, p50_duration: 1, p95_duration: 2};
+const stats = {runs: 2, success_rate: .5, last_run: 5, average_duration: 2};
+const source = "\n\treturn '<script>';  \n\n";
 const recipes = [
-  {name: "publisher", state: "stale", reason: "Capability peer.publish changed or is unavailable.",
-    description: "Publish the approved update.", revision: "current", source: "return null;",
-    capabilities: {"peer.publish": {class: "write"}}, current_capabilities: {}, stats},
-  ...["pending", "runnable", "unapproved"].map(state => ({name: state, state, stats})),
+  ...["runnable", "rejected", "retired"].map(state => ({name: state, state, stats})),
+  {name: "publisher", state: "stale", reason: "Capability peer.publish classification changed from read to write.",
+    description: "Publish the approved update.", revision: "current", source, input_schema: {type: "object"},
+    proposal: {proposed_by: "Agent", proposed_at: "2026-11-25", source_run: {
+      outcome: "SUCCESS", started_at: 1, ended_at: 4}},
+    capabilities: {"peer.publish": {class: "read"}}, current_capabilities: {"peer.publish": {class: "write"}}, stats},
+  ...["pending", "unapproved"].map(state => ({name: state, state, stats})),
   {name: "pending-two", state: "pending", stats},
 ];
 const context = vm.createContext({document, titles: {recipes: "Recipes"},
+  window: {location: {hash: "#recipe-publisher"}}, timeLabel: String, elapsed: value => value + " s",
   request: async () => ({recipes}), table: () => new Element(), capabilityName: value => value});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
@@ -615,14 +662,24 @@ const render = code.slice(code.indexOf("async function renderRecipes("),
   code.indexOf("document.querySelector('[data-target=\"recipes\"]')"));
 vm.runInContext(elements + render + "renderRecipes();", context).then(() => {
   assert.deepEqual(panels.health.children.map(child => child.textContent),
-    ["Runnable 1", "Pending 2", "Unapproved 1", "Stale 1", "Needs review 4"]);
-  const [summary] = panels.recipes.children[0].children;
+    ["Approved 1", "Pending 2", "Unapproved 1", "Stale 1", "Rejected 1", "Retired 1", "Needs review 4"]);
+  const [queue, library] = panels.recipes.children;
+  const [heading, review] = queue.children;
+  assert.equal(heading.textContent, "Review queue");
+  assert.equal(review.id, "recipe-publisher");
+  assert.equal(review.open, true);
+  assert.equal(review.scrolled, true);
+  const [summary] = review.children;
   const [fields] = summary.children;
   assert.deepEqual(fields.children.map(child => child.textContent), [
-    "publisher", "Stale", "Write", "2 runs · 50.0% succeeded",
-    "Capability peer.publish changed or is unavailable.", "Publish the approved update.",
+    "publisher", "Stale", "Capability peer.publish classification changed from read to write.",
+    "Publish the approved update.", "Proposed by Agent on 2026-11-25", "peer.publish (write)",
+    "Source run SUCCESS · 4 · 3 s",
   ]);
-  assert.equal(fields.children[2].className, "write-badge");
+  assert.equal(review.children.find(child => child.className === "run-source").textContent, source);
+  assert.equal(library.children[0].textContent, "Library");
+  assert.deepEqual(library.children[1].children[0].children[0].children.map(child => child.textContent),
+    ["runnable", "Approved", "2 runs · 50.0% succeeded", "Last run 5", "Average duration 2 s"]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """
         subprocess.run(["node", "-", str(asset)], input=script, text=True, check=True, capture_output=True)

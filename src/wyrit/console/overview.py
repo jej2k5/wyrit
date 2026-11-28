@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from ..recipes import REVIEW_STATES
 from .monitoring import WINDOWS, active_health, write_denied
 
 
@@ -21,7 +22,7 @@ def overview(monitor, host, config, *, now):
         if status == "down":
             attention.append({"kind": "server", "name": server.name, "refs": [row["ref"]]})
 
-    recipes = [recipe for recipe in host.recipes() if recipe["state"] != "runnable"]
+    recipes = [recipe for recipe in host.recipes() if recipe["state"] in REVIEW_STATES]
     attention.extend({"kind": "recipe", "name": recipe["name"], "state": recipe["state"]}
                      for recipe in recipes)
     runs = [row for row in monitor.runs.poll() if row["record"]["ended_at"] <= now]

@@ -23,6 +23,7 @@ from .mcp_adapter import _contains_secret, _validator
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _FILE_BYTES = 256 * 1024
+REVIEW_STATES = frozenset({"pending", "unapproved", "stale"})
 
 
 def digest(value):
@@ -88,13 +89,34 @@ def _approved(data):
 
 
 def _state(data, capabilities):
+    if "reviews" in data:
+        reviews = data["reviews"]
+        review = reviews[-1] if isinstance(reviews, list) and reviews else None
+        if not isinstance(review, dict) or review.get("action") not in (
+                "approve", "reject", "retire", "restore", "revoke"):
+            return "unapproved", "Recipe review record is invalid."
+        if review["action"] == "reject":
+            return "rejected", "The operator rejected this recipe."
+        if review["action"] == "retire":
+            return "retired", "The operator retired this recipe."
+        if review["action"] in {"restore", "revoke"}:
+            return "pending", None
     if "approval" not in data:
         return "pending", None
     if not _approved(data):
         return "unapproved", "Recipe content or approval changed."
+    changes = []
     for key, record in sorted(data["capabilities"].items()):
-        if key not in capabilities or capability_record(capabilities[key]) != record:
-            return "stale", f"Capability {key} changed or is unavailable."
+        if key not in capabilities:
+            changes.append(f"Capability {key} is unavailable.")
+            continue
+        current = capability_record(capabilities[key])
+        if current["class"] != record["class"]:
+            changes.append(f"Capability {key} classification changed from {record['class']} to {current['class']}.")
+        if current["schema_digest"] != record["schema_digest"]:
+            changes.append(f"Capability {key} input schema changed.")
+    if changes:
+        return "stale", " ".join(changes)
     return "runnable", None
 
 
@@ -147,6 +169,7 @@ def _review_lines(raw):
     data = json.loads(raw)
     source = data.pop("source")
     data.pop("approval", None)
+    data.pop("reviews", None)
     return [*_pretty(data).decode().splitlines(), "", "JavaScript", *source.split("\n")]
 
 
@@ -212,12 +235,21 @@ class Recipes:
             return {"name": name, "state": "unapproved",
                     "reason": "Recipe file is invalid or contains sensitive data."}
 
-    def propose(self, name, description, input_schema, source, capabilities, secrets):
+    def propose(self, name, description, input_schema, source, capabilities, secrets, *,
+                proposed_by="Unknown proposer", source_run=None):
         path = self.path(name)
         if path.exists() or path.is_symlink():
             raise ConfigError("A recipe file with that name already exists.")
         data = {"name": name, "description": description, "input_schema": input_schema,
                 "source": source, "capabilities": {}}
+        if (not isinstance(proposed_by, str) or not proposed_by.strip()
+                or len(proposed_by) > 200 or contains_credential(proposed_by)
+                or _contains_secret(proposed_by, secrets)):
+            raise ConfigError("Enter a proposer label without sensitive data.")
+        data["proposal"] = {"proposed_by": proposed_by.strip(),
+                            "proposed_at": datetime.now(timezone.utc).isoformat()}
+        if source_run is not None:
+            data["proposal"]["source_run"] = source_run
         try:
             _content(data, name, secrets)
         except (ValueError, SchemaError, RecursionError):
@@ -244,10 +276,29 @@ class Recipes:
             self.reviewed.pop(name, None)
             path.with_suffix(".json.approved").unlink(missing_ok=True)
             return
-        if action == "approve":
-            if (not isinstance(operator, str) or not operator.strip()
+        state, _ = _state(data, capabilities)
+        permitted = {
+            "approve": REVIEW_STATES,
+            "reject": REVIEW_STATES,
+            "retire": {"runnable", "stale"},
+            "restore": {"retired", "rejected"},
+            "revoke": {"runnable", "stale", "unapproved"},
+        }
+        if state not in permitted.get(action, ()):
+            raise ConfigError(f"Cannot {action} a recipe in state {state}.")
+        if action != "revoke" or operator is not None:
+            if (not isinstance(operator, str) or not operator.strip() or len(operator) > 200
                     or contains_credential(operator) or _contains_secret(operator, secrets)):
                 raise ConfigError("Enter an operator label without sensitive data.")
+        operator = operator.strip() if operator is not None else "Console operator"
+        timestamp = datetime.now(timezone.utc).isoformat()
+        reviews = data.get("reviews", [])
+        if not isinstance(reviews, list):
+            raise ConfigError("Repair the invalid recipe review history before making changes.")
+        data["reviews"] = [*reviews, {
+            "action": action, "operator": operator, "revision": revision, "at": timestamp,
+        }]
+        if action == "approve":
             if set(scan(data["source"])) != data["capabilities"].keys():
                 raise ConfigError("Review the file and declare exactly the capabilities used by the source.")
             for key in data["capabilities"]:
@@ -255,8 +306,8 @@ class Recipes:
                     raise ConfigError(f"Capability {key} is unavailable.")
             data["capabilities"] = {key: capability_record(capabilities[key])
                                     for key in data["capabilities"]}
-            data["approval"] = {"approved_at": datetime.now(timezone.utc).isoformat(),
-                                "approved_by": operator.strip(), "source_digest": source_digest(data)}
+            data["approval"] = {"approved_at": timestamp, "approved_by": operator,
+                                "revision": revision, "source_digest": source_digest(data)}
         else:
             data.pop("approval", None)
         current, _ = _read(path)

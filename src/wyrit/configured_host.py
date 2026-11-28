@@ -562,13 +562,15 @@ class ConfiguredHost:
             capabilities = self._recipe_capabilities(self._routes(), allowed)
             return self._recipes.entries(capabilities, self._secrets, details=details)
 
-    def propose_recipe(self, name, description, input_schema, source, allowed):
+    def propose_recipe(self, name, description, input_schema, source, allowed, *,
+                       proposed_by="Unknown proposer", source_run=None):
         with self._recipe_write_lock:
             with self._lock:
                 recipes = self._recipes
                 capabilities = self._recipe_capabilities(self._routes(), allowed)
                 secrets = self._secrets
-            return recipes.propose(name, description, input_schema, source, capabilities, secrets)
+            return recipes.propose(name, description, input_schema, source, capabilities, secrets,
+                                   proposed_by=proposed_by, source_run=source_run)
 
     def change_recipe(self, action, name, revision, operator, console_secrets):
         with self._recipe_write_lock:
