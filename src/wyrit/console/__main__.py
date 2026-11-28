@@ -136,6 +136,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.run_configuration(self.server.configuration.state)
         elif self.path == "/api/credentials":
             self.run_configuration(self.server.configuration.credentials.state)
+        elif self.path == "/api/mcpxy":
+            self.run_configuration(self.server.configuration.mcpxy.state)
         else:
             path, _, query = self.path.partition("?")
             if path in {"/api/monitor", "/api/source", "/api/captures"}:
@@ -155,6 +157,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if servers and row["state"] != "Passed":
                 result["attention"].append({"kind": "credential", "name": row["name"], "store": row["store"],
                                             "state": row["state"], "servers": servers})
+        if configuration.mcpxy.needs_check():
+            result["attention"].append({"kind": "mcpxy"})
         return result
 
     def recipe_state(self):
@@ -259,12 +263,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return configuration.host.propose_recipe(*proposal, None, proposed_by=proposer, source_run=source_run)
 
     def do_POST(self):
-        if self.path not in {"/api/config", "/api/credentials"}:
+        if self.path not in {"/api/config", "/api/credentials", "/api/mcpxy"}:
             self.reply(404, {"error": "Use a console change endpoint."})
             return
         origins = self.headers.get_all("Origin", [])
         expected = ["http://" + self.headers["Host"]]
-        if ((origins or self.path == "/api/credentials") and origins != expected
+        if ((origins or self.path in {"/api/credentials", "/api/mcpxy"}) and origins != expected
                 or self.headers.get("Sec-Fetch-Site") not in {None, "same-origin"}):
             self.reply(403, {"error": "Submit changes from the console origin."})
             return
@@ -285,6 +289,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/credentials":
             self.run_configuration(lambda: self.server.configuration.credentials.apply(request))
+        elif self.path == "/api/mcpxy":
+            self.run_configuration(lambda: self.server.configuration.mcpxy.apply(request))
         else:
             self.run_configuration(lambda: self.apply(request))
 

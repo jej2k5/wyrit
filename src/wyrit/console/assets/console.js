@@ -71,7 +71,7 @@ async function request(path, payload) {
 async function refresh() {
   if (page === "overview") return refreshOverview();
   if (page === "credentials") return renderCredentials();
-  if (page === "mcpxy") return;
+  if (page === "mcpxy") return renderMCPxy();
   if (page === "recipes") return renderRecipes();
   if (page === "monitor") {
     await refreshMonitoring(true);
@@ -85,6 +85,135 @@ async function refresh() {
   else {
     renderCatalog();
     renderPolicy();
+  }
+}
+
+async function renderMCPxy() {
+  const data = await request("/api/mcpxy");
+  const pairing = data.pairing || {};
+  const pairForm = document.getElementById("mcpxy-pair");
+  const checkForm = document.getElementById("mcpxy-check");
+
+  function field(label, input, value) {
+    const wrapper = node("label", label);
+    if (value !== undefined) input.value = value;
+    wrapper.append(input);
+    return wrapper;
+  }
+
+  async function submit(event, payload, progress) {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    const form = event.currentTarget;
+    const submitButton = form.querySelector("[type=submit]");
+    submitButton.disabled = true;
+    message(progress);
+    try {
+      await request("/api/mcpxy", {revision: data.revision, ...payload()});
+      await renderMCPxy();
+      message("");
+    } catch (error) {
+      message(error.message);
+    } finally {
+      busy = false;
+      submitButton.disabled = false;
+    }
+  }
+
+  const base = node("input");
+  const upstream = node("input");
+  const secret = node("input");
+  const store = node("select");
+  for (const alias of data.stores) store.append(new Option(alias, alias));
+  base.required = upstream.required = secret.required = store.required = true;
+  base.type = "url";
+  const save = node("button", "Save pairing", "primary");
+  save.type = "submit";
+  save.disabled = !data.stores.length;
+  const fields = node("div", undefined, "fields");
+  fields.append(field("HTTPS base URL", base, pairing.base_url || ""),
+    field("Upstream slug", upstream, pairing.upstream || ""),
+    field("Credential store", store, pairing.store),
+    field("Proxy credential name", secret, pairing.secret || ""));
+  pairForm.replaceChildren(node("h2", "Pair MCPxy"),
+    fields, save);
+  if (!data.stores.length) pairForm.append(node("p", "Configure a credential store to pair MCPxy.", "muted"));
+  pairForm.onsubmit = event => submit(event, () => ({action: "pair",
+    base_url: base.value.trim(), upstream: upstream.value.trim(), store: store.value, secret: secret.value.trim(),
+  }), "Saving pairing…");
+
+  document.getElementById("mcpxy-tools").replaceChildren(table(["Tool", "Classification"],
+    data.tools.map(tool => [tool.name, tool.classification]),
+    data.pairing ? "No tools discovered. Connection status is " + data.health + "." : "Save a pairing to discover tools."));
+
+  function probe(classification) {
+    const tool = node("select");
+    tool.append(new Option("Skip this step", ""));
+    const options = data.tools.filter(item => item.classification === classification);
+    for (const option of options) tool.append(new Option(option.name, option.name));
+    const args = node("textarea");
+    const schema = node("pre");
+    const fields = node("fieldset");
+    const inputs = node("div", undefined, "fields");
+    inputs.append(field("Tool", tool), field("Arguments (JSON object)", args, "{}"));
+    fields.append(node("legend", classification === "read" ? "Read probe" : "Write denial probe"), inputs, schema);
+    function showSchema() {
+      const item = options.find(option => option.name === tool.value);
+      schema.hidden = !item;
+      schema.textContent = item ? JSON.stringify(item.input_schema, null, 2) : "";
+      args.disabled = !item;
+    }
+    tool.addEventListener("change", showSchema);
+    showSchema();
+    return {fields, payload() {
+      if (!tool.value) return null;
+      let value;
+      try {
+        value = JSON.parse(args.value);
+      } catch {
+        throw new Error("Enter valid JSON arguments for each selected tool.");
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("Tool arguments must be a JSON object.");
+      }
+      return {tool: tool.value, args: value};
+    }};
+  }
+
+  checkForm.hidden = !data.pairing;
+  if (data.pairing) {
+    const read = probe("read");
+    const write = probe("write");
+    const confirm = node("input");
+    confirm.type = "checkbox";
+    confirm.required = true;
+    const confirmation = field("I have verified that the selected write can safely be dispatched once.", confirm);
+    confirmation.className = "check";
+    const check = node("button", "Run live check", "primary");
+    check.type = "submit";
+    checkForm.replaceChildren(node("h2", "Run a live check"),
+      node("p", "Use a test upstream with read-only upstream credentials. Keep MCPxy's write deny policy enabled. Wyrit dispatches the selected write once and it may take effect if MCPxy allows it.", "prose"),
+      read.fields, write.fields,
+      confirmation, check);
+    checkForm.onsubmit = event => submit(event, () => ({action: "check",
+      read: read.payload(), write: write.payload(), confirm: confirm.checked,
+    }), "Running the live check…");
+  }
+
+  const report = document.getElementById("mcpxy-report");
+  const latest = data.latest;
+  report.replaceChildren();
+  if (data.pairing && !data.passed) {
+    report.append(node("p", "MCPxy pairing has not been checked live."));
+  }
+  if (latest) {
+    report.append(node("p", new Date(latest.time * 1000).toLocaleString() + " · " + latest.url + " · " + latest.upstream));
+    report.append(table(["Step", "Status", "Evidence", "Wyrit run ID"],
+      latest.steps.map((step, index) => {
+        const id = latest.run_ids[["discovery", "read", "write", "guest"][index]];
+        return [step.name, step.status, step.evidence, id ? node("code", id) : "—"];
+      }), ""));
   }
 }
 
@@ -913,6 +1042,7 @@ function renderOverview(data) {
       server: [item.name + " is down.", "Manage servers", "/servers"],
       credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
         "Manage credentials", "/credentials"],
+      mcpxy: ["MCPxy pairing has not been checked live", "Open MCPxy", "/mcpxy"],
       recipe: [item.name + " is waiting for review.", "Review recipe", "/recipes#recipe-" + item.name],
       writes: [values.writes_denied + (values.writes_denied === 1 ?
         " write was denied today." : " writes were denied today."), "Review write policy", "/policy#policy"],
@@ -1097,6 +1227,10 @@ theme.addEventListener("change", () => {
   document.documentElement.dataset.theme = theme.value;
 });
 document.getElementById("reload").addEventListener("click", () => change({action: "reload"}));
+document.getElementById("refresh-mcpxy").addEventListener("click", () => {
+  if (!busy) renderMCPxy().catch(error => message(error.message));
+});
+
 document.getElementById("refresh-credentials").addEventListener("click", () => {
   if (!busy) renderCredentials().catch(error => message(error.message));
 });

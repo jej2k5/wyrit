@@ -14,6 +14,7 @@ from ..credentials import CloudCredentialError
 from ..host_config import ConfigError, _ENV_NAME, load_config, validate_config
 from ..mcp_adapter import _contains_secret
 from .credential_page import CredentialPage
+from .mcpxy import MCPxyPage
 
 
 def _literal(value):
@@ -77,6 +78,7 @@ class Configuration:
         self.lock = Lock()
         self.secrets = {change_token}
         self.credentials = CredentialPage(self)
+        self.mcpxy = MCPxyPage(self)
 
     def _read(self):
         content = self.path.read_bytes()
@@ -224,6 +226,7 @@ class Configuration:
                 staged_backup.unlink(missing_ok=True)
             try:
                 self.host.reload(config)
+                self.mcpxy.pairing_changed(tomllib.loads(original.decode()), data)
             except Exception:
                 rollback = _stage(self.path, original)
                 try:

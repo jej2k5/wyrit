@@ -47,7 +47,16 @@
     <dialog id="credential-dialog"></dialog>
   </section>
   <section id="mcpxy" hidden>
-    <p>This page will show MCPxy proxy configuration and connection status.</p>
+    <form id="mcpxy-pair"></form>
+    <div class="toolbar"><h2>Discovered tools</h2><button id="refresh-mcpxy" type="button">Refresh discovery</button></div>
+    <div id="mcpxy-tools"></div>
+    <form id="mcpxy-check" hidden></form>
+    <h2>Latest live check</h2>
+    <div id="mcpxy-report"></div>
+    <p class="prose">To verify traffic manually, open the Wyrit Runs page and use the reported run IDs for the
+      tool names and dispatch times. Match those calls in MCPxy's traffic log by upstream,
+      tool, time and proxy credential identity. Verify the write was blocked and the test upstream
+      was unchanged. Keep header values out of your notes.</p>
   </section>
   <section id="recipes" hidden></section>
   <section id="servers" hidden>
