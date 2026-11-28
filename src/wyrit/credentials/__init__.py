@@ -1,16 +1,21 @@
 """Trusted-host credential interfaces and store selection."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import sys
+from threading import Lock
 
 
 class CredentialError(RuntimeError):
     """A credential error safe to report to the operator."""
+
+
+class CloudCredentialError(CredentialError):
+    """A classified cloud lookup failure safe for the console."""
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,7 @@ class Reference:
     name: str
     store: str | None = None
     prefix: str = ""
+    field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,9 +74,15 @@ class StoreConfig:
     path: Path = Path("/run/secrets")
     prefix: str = ""
 
+    region: str | None = None
+    project: str | None = None
+    version: str = "latest"
+    vault_url: str | None = None
+
 
 DESKTOP_TYPES = ("keychain", "libsecret", "wincred")
 SERVER_TYPES = ("file", "systemd", "env")
+CLOUD_TYPES = ("aws", "gcp", "azure")
 
 
 def _desktop(store_type):
@@ -84,6 +96,14 @@ def _desktop(store_type):
 class Credentials:
     default: str = "auto"
     stores: tuple[tuple[str, StoreConfig], ...] = ()
+
+    _cloud_stores: dict = field(default_factory=dict, init=False, compare=False, repr=False)
+    _cloud_lock: Lock = field(default_factory=Lock, init=False, compare=False, repr=False)
+
+    def clear_cloud_cache(self):
+        with self._cloud_lock:
+            for store in self._cloud_stores.values():
+                store.clear()
 
     def selection(self, store=None):
         alias = self.default if store is None else store
@@ -103,6 +123,13 @@ class Credentials:
         if kind in DESKTOP_TYPES:
             return _desktop(kind)
         config = dict(self.stores)[alias]
+        if kind in CLOUD_TYPES:
+            from .cloud import CloudStore
+
+            with self._cloud_lock:
+                if alias not in self._cloud_stores:
+                    self._cloud_stores[alias] = CloudStore(config)
+                return self._cloud_stores[alias]
         if kind == "file":
             return FileStore(config.path)
         if kind == "systemd":
@@ -111,22 +138,30 @@ class Credentials:
             return EnvStore(config.prefix)
         raise CredentialError(f"Credential store {alias!r} is unavailable")
 
-    def resolve(self, reference):
-        from .server import StoreRefusal
-
-        alias, kind = self.selection(reference.store)
+    def label(self, reference):
+        alias, _ = self.selection(reference.store)
         label = f"Credential {reference.name!r} in store {alias!r}"
         if alias == "auto":
             label += f" on {sys.platform}"
+        return label
+
+    def resolve(self, reference):
+        from .server import StoreRefusal
+
+        _, kind = self.selection(reference.store)
+        label = self.label(reference)
         try:
             store = self.open(reference.store)
-            if kind in SERVER_TYPES:
+            if kind in CLOUD_TYPES:
+                value = store.get(reference.name, reference.field)
+            elif kind in SERVER_TYPES:
                 value = store.get(reference.name)
             else:
                 available, _ = store.available()
                 value = store.get(reference.name) if available else None
         except StoreRefusal as error:
-            raise CredentialError(f"{label}: {error}") from None
+            error_type = CloudCredentialError if kind in CLOUD_TYPES else CredentialError
+            raise error_type(f"{label}: {error}") from None
         except Exception:
             raise CredentialError(f"{label}: lookup failed") from None
         if not isinstance(value, str) or not value:

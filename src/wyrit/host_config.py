@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
-from .credentials import Credentials, DESKTOP_TYPES, SERVER_TYPES, Reference, StoreConfig, valid_name
+from .credentials import CLOUD_TYPES, DESKTOP_TYPES, SERVER_TYPES, Credentials, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
@@ -112,24 +112,47 @@ def _credentials(table, config_directory):
         location = f"credentials.stores.{name!r}"
         if name == "auto" or not valid_name(name):
             raise ConfigError("credentials.stores: invalid store name")
-        _keys(settings, {"type", "cache_seconds", "path", "prefix"}, location)
+        common = {"type", "cache_seconds"}
+        cloud_options = {"aws": {"region", "prefix"}, "gcp": {"project", "version"}, "azure": {"vault_url"}}
+        options = {"file": {"path"}, "env": {"prefix"}, **cloud_options}
+        _keys(settings, common | set().union(*options.values()), location)
         kind = settings.get("type")
-        if kind not in DESKTOP_TYPES + SERVER_TYPES:
-            raise ConfigError(f"{location}.type: expected keychain, libsecret, wincred, file, systemd or env")
-        if "path" in settings and kind != "file":
-            raise ConfigError(f"{location}.path: only supported by file stores")
-        if "prefix" in settings and kind != "env":
-            raise ConfigError(f"{location}.prefix: only supported by env stores")
+        kinds = DESKTOP_TYPES + SERVER_TYPES + CLOUD_TYPES
+        if kind not in kinds:
+            raise ConfigError(f"{location}.type: expected one of {', '.join(kinds)}")
+        _keys(settings, common | options.get(kind, set()), location)
+        region = settings.get("region")
+        project = settings.get("project")
+        version = settings.get("version", "latest")
+        vault_url = settings.get("vault_url")
+        if kind == "aws" and (not isinstance(region, str) or not re.fullmatch(r"[a-z0-9-]+", region)):
+            raise ConfigError(f"{location}.region: expected an AWS region")
+        if kind == "gcp":
+            if not isinstance(project, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", project):
+                raise ConfigError(f"{location}.project: expected a Google Cloud project ID or number")
+            if type(version) is int and version > 0:
+                version = str(version)
+            if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", version):
+                raise ConfigError(f"{location}.version: expected a secret version or alias")
+        if kind == "azure" and (
+            not _valid_url(vault_url) or urlsplit(vault_url).scheme != "https"
+            or urlsplit(vault_url).path not in ("", "/") or "?" in vault_url
+        ):
+            raise ConfigError(f"{location}.vault_url: expected an HTTPS vault origin")
         path = settings.get("path", "/run/secrets")
         if not isinstance(path, str) or not path.strip() or "\0" in path:
             raise ConfigError(f"{location}.path: expected a nonempty directory path")
         prefix = settings.get("prefix", "")
-        if not isinstance(prefix, str) or (prefix and not _ENV_NAME.fullmatch(prefix)):
-            raise ConfigError(f"{location}.prefix: expected an environment variable prefix")
+        prefix_pattern = re.compile(r"[A-Za-z0-9/_+=.@-]+") if kind == "aws" else _ENV_NAME
+        if not isinstance(prefix, str) or (prefix and not prefix_pattern.fullmatch(prefix)):
+            raise ConfigError(f"{location}.prefix: invalid store prefix")
         seconds = settings.get("cache_seconds", 300)
         if type(seconds) not in (int, float) or not 0 <= seconds <= 2**53 - 1:
             raise ConfigError(f"{location}.cache_seconds: expected nonnegative seconds")
-        definitions.append((name, StoreConfig(kind, seconds, config_directory / path, prefix)))
+        definitions.append((name, StoreConfig(
+            kind, seconds, config_directory / path, prefix,
+            region=region, project=project, version=version, vault_url=vault_url,
+        )))
     default = table.get("default", "auto")
     if default != "auto" and (not valid_name(default) or default not in stores):
         raise ConfigError("credentials.default: expected auto or a configured store name")
@@ -145,6 +168,11 @@ def _reference(reference, location, credentials):
         or reference.store not in dict(credentials.stores) and reference.store != "auto"
     ):
         raise ConfigError(f"{location}.store: expected a configured store name or auto")
+
+    if reference.field is not None and (
+        not valid_name(reference.field) or credentials.selection(reference.store)[1] != "aws"
+    ):
+        raise ConfigError(f"{location}.field: expected a nonempty JSON field name for an AWS store")
 
 
 def _headers(table, location, environ, secrets, credentials, *, enabled):
@@ -162,8 +190,9 @@ def _headers(table, location, environ, secrets, credentials, *, enabled):
         if isinstance(reference, str):
             raise ConfigError(f"{header}: use a credential or environment reference for the header value")
         if isinstance(reference, dict) and "secret" in reference:
-            _keys(reference, {"secret", "store", "prefix"}, header)
-            selection = Reference(reference["secret"], reference.get("store"), reference.get("prefix", ""))
+            _keys(reference, {"secret", "store", "prefix", "field"}, header)
+            selection = Reference(reference["secret"], reference.get("store"),
+                                  reference.get("prefix", ""), reference.get("field"))
             _reference(selection, header, credentials)
             headers[name] = selection
             continue

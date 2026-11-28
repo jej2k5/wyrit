@@ -27,6 +27,23 @@ default = "auto"  # Use the desktop store for this platform.
 # type = "env"
 # prefix = "WYRIT_"  # Optional. The credential github reads WYRIT_GITHUB.
 
+# Cloud stores use the identity of the machine running the trusted host.
+# Install the corresponding extra, for example pip install 'wyrit[aws]'.
+# [credentials.stores.aws-prod]
+# type = "aws"
+# region = "us-east-1"
+# prefix = "production/"
+# cache_seconds = 300  # Use 0 to disable caching.
+#
+# [credentials.stores.gcp-prod]
+# type = "gcp"
+# project = "my-project"
+# version = "latest"
+#
+# [credentials.stores.azure-prod]
+# type = "azure"
+# vault_url = "https://my-vault.vault.azure.net"
+
 [servers]
 
 # [servers.local]
@@ -57,6 +74,8 @@ default = "auto"  # Use the desktop store for this platform.
 # Authorization = { env = "MCP_API_TOKEN", prefix = "Bearer " }
 # Or use Authorization = { secret = "github", prefix = "Bearer " }
 # Include store = "work" in the reference to select that configured store.
+# For an AWS JSON secret, select a string field:
+# Authorization = { secret = "github", store = "aws-prod", field = "access", prefix = "Bearer " }
 
 # Optional MCPxy pairing over Streamable HTTP. Replace the host and upstream slug.
 # [servers.mcpxy]

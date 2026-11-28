@@ -7,18 +7,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
+from anyio.from_thread import start_blocking_portal
 
 from src.wyrit.capabilities import RunAuthorization
 from src.wyrit.capture import RunCapture
-from src.wyrit.configured_host import ConnectionTestError, configured_host
+from src.wyrit.configured_host import ConfiguredHost, ConnectionTestError, configured_host
+from src.wyrit.console.configuration import Configuration
 from src.wyrit.credentials import CredentialError, Credentials, Reference, StoreConfig, WritableCredentialStore, fingerprint
 from src.wyrit.credentials import __main__ as cli
 from src.wyrit.credentials.desktop import Keychain, Libsecret, Wincred
-from src.wyrit.host_config import load_config
+from src.wyrit.host_config import ConfigError, load_config
 from src.wyrit.runtime import RunResult, run_javascript
 from test_host_config import INITIALIZED, TOOLS
 
@@ -89,7 +92,7 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(self.primary.reads, ["github"])
         self.assertEqual(self.secondary.reads, ["service"])
 
-    def assert_private_connection(self, config, *, in_host_environment=False):
+    def assert_private_connection(self, config, *, in_host_environment=False, reload_config=False):
         requests = []
 
         def downstream(request):
@@ -119,7 +122,10 @@ class CredentialTests(unittest.TestCase):
                 self.assertEqual(set(host.ids), {"remote.listed", "remote.hidden"})
                 self.assertNotIn(FAKE_VALUE, json.dumps(host.catalog(None), default=str))
                 self.assert_guest_reply_and_ledger(host)
+                if reload_config:
+                    host.reload(config)
         self.assertNotIn(FAKE_VALUE, "\n".join(captured.output))
+        self.assertNotIn(FAKE_VALUE, repr([record.__dict__ for record in captured.records]))
         self.assertEqual(any(FAKE_VALUE in value for value in os.environ.values()), in_host_environment)
         self.assertNotIn(FAKE_VALUE, (self.directory / "runs.jsonl.health.jsonl").read_text())
         self.assertTrue(any(method == "tools/call" for method, _ in requests))
@@ -127,6 +133,52 @@ class CredentialTests(unittest.TestCase):
             self.assertEqual(headers["Authorization"], "Bearer " + FAKE_VALUE)
             self.assertEqual(headers["X-Service-Key"], "another-value")
             self.assertEqual(headers["X-Legacy"], "legacy-value")
+
+    def test_cloud_headers_are_private_and_reloaded(self):
+        for kind, options, method, result in (
+            ("aws", 'region = "us-east-1"', "get_secret_value",
+             {"SecretString": FAKE_VALUE}),
+            ("gcp", 'project = "production"', "access_secret_version",
+             SimpleNamespace(payload=SimpleNamespace(data=FAKE_VALUE.encode()))),
+            ("azure", 'vault_url = "https://sample.vault.azure.net"', "get_secret",
+             SimpleNamespace(value=FAKE_VALUE)),
+        ):
+            with self.subTest(kind=kind):
+                self.path.write_text(CONFIG.replace(
+                    'type = "keychain"\ncache_seconds = 0', f'type = "{kind}"\n{options}',
+                ))
+                client = Mock()
+                def reply(*args, **kwargs):
+                    logging.getLogger("test.credential_wire").warning(
+                        "provider payload: %s", FAKE_VALUE, extra={"response": {"payload": FAKE_VALUE}},
+                    )
+                    return result
+
+                getattr(client, method).side_effect = reply
+                with patch("src.wyrit.credentials.cloud._client", return_value=client):
+                    self.assert_private_connection(load_config(self.path), reload_config=True)
+                self.assertEqual(getattr(client, method).call_count, 2)
+
+    def test_console_connection_check_reports_cloud_failure_safely(self):
+        import tomllib
+
+        self.write_server_store_config("aws", 'region = "us-east-1"')
+        settings = tomllib.loads(self.path.read_text())["servers"]["remote"]
+        settings["headers"]["Authorization"]["field"] = "access"
+        error = Exception(FAKE_VALUE)
+        error.response = {"Error": {"Code": "AccessDeniedException", "Message": FAKE_VALUE}}
+        client = Mock()
+        client.get_secret_value.side_effect = error
+        with start_blocking_portal() as portal, patch(
+            "src.wyrit.credentials.cloud._client", return_value=client,
+        ), patch("src.wyrit.configured_host._session") as session:
+            host = ConfiguredHost(portal)
+            console = Configuration(self.path, host, "console-change")
+            with self.assertRaisesRegex(ConfigError, "github.*office.*access denied") as caught:
+                console.apply({"action": "test", "name": "remote", "previous": "remote", "settings": settings})
+            self.assertNotIn(FAKE_VALUE, str(caught.exception))
+            session.assert_not_called()
+            host.close()
 
     def write_server_store_config(self, kind, options=""):
         self.path.write_text(CONFIG.replace('type = "keychain"', f'type = "{kind}"\n{options}'))

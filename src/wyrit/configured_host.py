@@ -22,7 +22,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, sidecar
-from .credentials import CredentialError, Credentials, Reference
+from .credentials import CLOUD_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
+from .credentials import cloud
 from .host_config import ConfigError, ServerConfig, load_config, validate_config
 from .invocation import CallError
 from .ledger import append_record, default_ledger_path, open_ledger
@@ -35,6 +36,13 @@ _log_lock = Lock()
 _log_factory = None
 
 
+class _PrivateLogFields(dict):
+    # Logger.makeRecord writes structured SDK extras after the record factory runs.
+    # Ordinary attribute assignments by formatters still work.
+    def __setitem__(self, key, value):
+        pass
+
+
 @contextmanager
 def _private_transport():
     # The SDK can log raw wire data, including malformed replies. Its worker
@@ -44,9 +52,13 @@ def _private_transport():
         current = logging.getLogRecordFactory()
         if current is not _log_factory:
             def factory(name, level, path, line, message, args, exc_info, func=None, sinfo=None, **kwargs):
-                if _credential_session.get():
+                private = _credential_session.get()
+                if private:
                     message, args, exc_info, sinfo = "Credential session activity", (), None, None
-                return current(name, level, path, line, message, args, exc_info, func, sinfo, **kwargs)
+                record = current(name, level, path, line, message, args, exc_info, func, sinfo, **kwargs)
+                if private:
+                    record.__dict__ = _PrivateLogFields(record.__dict__)
+                return record
 
             _log_factory = factory
             logging.setLogRecordFactory(factory)
@@ -65,17 +77,24 @@ async def _resolve_headers(server, credentials):
     if not _uses_store(server):
         return server, frozenset(value for _, value in server.headers)
 
-    def resolve():
-        headers, secrets = [], set()
-        for name, value in server.headers:
-            if isinstance(value, Reference):
-                raw, value = credentials.resolve(value)
-                secrets.add(raw)
-            headers.append((name, value))
-            secrets.add(value)
-        return replace(server, headers=tuple(headers)), frozenset(secrets)
-
-    return await anyio.to_thread.run_sync(resolve)
+    headers, secrets = [], set()
+    for name, value in server.headers:
+        if isinstance(value, Reference):
+            reference = value
+            if credentials.selection(reference.store)[1] in CLOUD_TYPES:
+                try:
+                    with anyio.fail_after(cloud.LOOKUP_TIMEOUT):
+                        raw, value = await anyio.to_thread.run_sync(
+                            credentials.resolve, reference, abandon_on_cancel=True,
+                        )
+                except TimeoutError:
+                    raise CloudCredentialError(f"{credentials.label(reference)}: unreachable") from None
+            else:
+                raw, value = await anyio.to_thread.run_sync(credentials.resolve, reference)
+            secrets.add(raw)
+        headers.append((name, value))
+        secrets.add(value)
+    return replace(server, headers=tuple(headers)), frozenset(secrets)
 
 
 class ConnectionTestError(RuntimeError):
@@ -381,6 +400,7 @@ class ConfiguredHost:
         with self._reload_lock:
             if self._closed:
                 raise RuntimeError("Configured host is closed")
+            credentials = replace(config.credentials)
             with self._lock:
                 old = self._servers
                 new = {}
@@ -388,10 +408,14 @@ class ConfiguredHost:
                     if not server.enabled:
                         continue
                     slot = old.get(server.name)
-                    reusable = slot and slot.config == server and (
-                        not _uses_store(server) or slot.credentials == config.credentials
+                    uses_cloud = any(
+                        isinstance(ref, Reference) and credentials.selection(ref.store)[1] in CLOUD_TYPES
+                        for _, ref in server.headers
                     )
-                    new[server.name] = slot if reusable else _Server(server, config.credentials)
+                    reusable = slot and not uses_cloud and slot.config == server and (
+                        not _uses_store(server) or slot.credentials == credentials
+                    )
+                    new[server.name] = slot if reusable else _Server(server, credentials)
                 self._servers = new
                 self._env_secrets = config.secrets
                 if self._recipes.directory != config.recipes_path:
@@ -408,6 +432,8 @@ class ConfiguredHost:
                         slot.health_record = None
                     self._record_health(slot)
             self._stop(slot for name, slot in old.items() if new.get(name) is not slot)
+            for slot in old.values():
+                slot.credentials.clear_cloud_cache()
             ready = []
             for name, slot in new.items():
                 if old.get(name) is not slot:
@@ -425,9 +451,11 @@ class ConfiguredHost:
             }
 
     def test_connection(self, server, secrets, credentials=None):
+        credentials = replace(credentials) if credentials is not None else Credentials()
+
         async def discover():
             with anyio.fail_after(15), (_private_transport() if _uses_store(server) else nullcontext()):
-                resolved, active = await _resolve_headers(server, credentials or Credentials())
+                resolved, active = await _resolve_headers(server, credentials)
                 async with _session(resolved) as connection:
                     adapter = await MCPAdapter.discover(
                         server.namespace, connection, self._portal, exposed_tools=server.selected_tools,
@@ -444,6 +472,8 @@ class ConfiguredHost:
             raise
         except Exception as error:
             raise ConnectionTestError(error) from None
+        finally:
+            credentials.clear_cloud_cache()
 
     def _stop(self, slots):
         slots = tuple(slots)
@@ -461,6 +491,8 @@ class ConfiguredHost:
                 self._servers = {}
                 self._closed = True
             self._stop(slots)
+            for slot in slots:
+                slot.credentials.clear_cloud_cache()
 
     def _safe_capabilities(self, capabilities):
         if not self._secrets:

@@ -10,6 +10,7 @@ import tomllib
 from threading import Lock
 
 from ..capture import contains_credential
+from ..credentials import CloudCredentialError
 from ..host_config import ConfigError, _ENV_NAME, load_config, validate_config
 from ..mcp_adapter import _contains_secret
 
@@ -181,6 +182,8 @@ class Configuration:
                 server = next(server for server in config.servers if server.name == name)
                 try:
                     tools = self.host.test_connection(server, config.secrets, config.credentials)
+                except CloudCredentialError as error:
+                    raise ConfigError(str(error)) from None
                 except Exception:
                     raise ConfigError("Connection test failed. Check the transport, credentials and exposed tool names.") from None
                 return {"message": f"Connection succeeded. Discovered {len(tools)} tools."}

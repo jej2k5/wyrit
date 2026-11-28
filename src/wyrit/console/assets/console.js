@@ -183,10 +183,12 @@ function addHeader(name = "", reference = {}, presence = "") {
   const env = field("Variable or credential name", reference.env ?? reference.secret ?? "", true);
   const store = field("Store (optional)", reference.store ?? "", false);
   field("Prefix (optional)", reference.prefix ?? "", false);
+  const jsonField = field("AWS JSON field (optional)", reference.field ?? "", false);
   const status = node("span", presence);
   status.setAttribute("role", "status");
   function syncReference() {
     store.parentElement.hidden = mode.value !== "secret";
+    jsonField.parentElement.hidden = mode.value !== "secret";
   }
   mode.addEventListener("change", () => {
     status.textContent = "";
@@ -262,7 +264,7 @@ function serverRequest(action) {
     const headers = [];
     const names = new Set();
     for (const row of document.querySelectorAll("#header-rows > div")) {
-      const [name, variable, store, prefix] = row.querySelectorAll("input");
+      const [name, variable, store, prefix, jsonField] = row.querySelectorAll("input");
       const source = row.querySelector("select").value;
       const key = name.value.trim();
       if (names.has(key.toLowerCase())) throw new Error("Use each header name once.");
@@ -270,6 +272,7 @@ function serverRequest(action) {
       const reference = {[source]: variable.value.trim()};
       if (source === "secret" && store.value.trim()) reference.store = store.value.trim();
       if (prefix.value) reference.prefix = prefix.value;
+      if (source === "secret" && jsonField.value) reference.field = jsonField.value;
       headers.push([key, reference]);
     }
     settings.headers = Object.fromEntries(headers);
