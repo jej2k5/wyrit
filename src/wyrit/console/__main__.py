@@ -45,6 +45,7 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        self.configuration.credentials.close()
         if self.monitor is not None:
             self.monitor.close()
 
@@ -133,6 +134,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.run_configuration(self.recipe_state)
         elif self.path == "/api/state":
             self.run_configuration(self.server.configuration.state)
+        elif self.path == "/api/credentials":
+            self.run_configuration(self.server.configuration.credentials.state)
         else:
             path, _, query = self.path.partition("?")
             if path in {"/api/monitor", "/api/source", "/api/captures"}:
@@ -142,9 +145,17 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def overview_state(self):
         configuration = self.server.configuration
-        config = load_config(configuration.path)
+        config = load_config(configuration.path, resolve_environment=False)
         configuration.secrets.update(config.secrets)
-        return overview(self.server.monitoring(), configuration.host, config, now=time.time())
+        _, credentials = configuration.credentials.rows(configuration.credentials.context())
+        result = overview(self.server.monitoring(), configuration.host, config, now=time.time())
+        enabled = {server.name for server in config.servers if server.enabled}
+        for row in credentials:
+            servers = sorted({use["server"] for use in row["uses"]} & enabled)
+            if servers and row["state"] != "Passed":
+                result["attention"].append({"kind": "credential", "name": row["name"], "store": row["store"],
+                                            "state": row["state"], "servers": servers})
+        return result
 
     def recipe_state(self):
         host = self.server.configuration.host
@@ -242,8 +253,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return configuration.host.propose_recipe(*proposal, None)
 
     def do_POST(self):
-        if self.path != "/api/config":
-            self.reply(404, {"error": "Use the configuration endpoint."})
+        if self.path not in {"/api/config", "/api/credentials"}:
+            self.reply(404, {"error": "Use a console change endpoint."})
+            return
+        origins = self.headers.get_all("Origin", [])
+        expected = ["http://" + self.headers["Host"]]
+        if ((origins or self.path == "/api/credentials") and origins != expected
+                or self.headers.get("Sec-Fetch-Site") not in {None, "same-origin"}):
+            self.reply(403, {"error": "Submit changes from the console origin."})
             return
         tokens = self.headers.get_all("X-Wyrit-Token", [])
         if len(tokens) != 1 or not compare_digest(tokens[0].encode(), self.server.change_token.encode()):
@@ -260,7 +277,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError, TimeoutError):
             self.reply(400, {"error": "Send a JSON object within the request size limit."})
             return
-        self.run_configuration(lambda: self.apply(request))
+        if self.path == "/api/credentials":
+            self.run_configuration(lambda: self.server.configuration.credentials.apply(request))
+        else:
+            self.run_configuration(lambda: self.apply(request))
 
     def apply(self, request):
         action = request.get("action")

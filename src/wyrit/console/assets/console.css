@@ -101,6 +101,15 @@ summary { cursor: pointer; }
 .prose, [role=status] { font-family: system-ui, sans-serif; }
 .muted { color: var(--muted); }
 #message, #editor-message { padding: .55rem .75rem; border-left: 2px solid var(--line); background: var(--panel); }
+#credential-stores { margin-bottom: 1.5rem; }
+#credential-list { margin-top: .7rem; }
+#credential-stores, #credential-list { overflow-x: auto; }
+#credential-stores table { min-width: 34rem; }
+#credential-list table { min-width: 54rem; }
+#credential-dialog { width: min(28rem, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--line); color: var(--ink); background: var(--panel); }
+#credential-dialog form { margin: 0; border: 0; }
+#credential-dialog .fields { grid-template-columns: 1fr; }
+#credential-dialog::backdrop { background: rgb(0 0 0 / 45%); }
 .limit-block .actions { margin-top: .65rem; }
 @media (max-width: 680px) {
   body { display: block; }

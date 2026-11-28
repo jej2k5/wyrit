@@ -5,6 +5,7 @@ from datetime import datetime
 from http.client import HTTPResponse
 from io import BytesIO, StringIO
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -19,10 +20,12 @@ from unittest.mock import patch
 from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.__main__ import ConsoleServer
+from src.wyrit.credentials import Reference, fingerprint
 from src.wyrit.host_config import load_config
 from src.wyrit.ledger import append_record, open_ledger
 from src.wyrit.recipes import Recipes
 
+from test_credentials import MemoryStore
 from test_live_sessions import FIXTURE
 
 
@@ -37,11 +40,13 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.server.server_address, ("127.0.0.1", 4790))
         self.server.server_port = 4790
 
-    def request(self, path, payload=None, *, host=None, token=None, method=None):
+    def request(self, path, payload=None, *, host=None, token=None, method=None, origin=None):
         method = method or ("POST" if payload is not None else "GET")
         headers = [f"{method} {path} HTTP/1.1", f"Host: {host or '127.0.0.1:4790'}"]
         if token is not None:
             headers.append(f"X-Wyrit-Token: {token}")
+        if origin is not None:
+            headers.append(f"Origin: {origin}")
         body = json.dumps(payload).encode() if payload is not None else b""
         if body:
             headers.extend(("Content-Type: application/json", f"Content-Length: {len(body)}"))
@@ -91,6 +96,114 @@ class ConsoleTests(unittest.TestCase):
                           b"/capabilities", b"/recipes", b"/runs"])
         self.assertTrue(self.request("/assets/jetbrains-mono-latin.woff2")[1].startswith(b"wOF2"))
         self.assertEqual(self.request("/missing")[0], 404)
+
+    def test_credentials_inventory_actions_and_redaction(self):
+        self.path.write_text("""
+ledger_path = "runs.jsonl"
+[credentials]
+default = "desktop"
+[credentials.stores.desktop]
+type = "keychain"
+[credentials.stores.service]
+type = "env"
+prefix = "WY_PAGE_"
+[credentials.stores.files]
+type = "file"
+path = "missing-directory"
+[servers.gateway]
+namespace = "gateway"
+transport = "http"
+url = "https://gateway.invalid/mcp"
+expose = "all"
+[servers.gateway.headers]
+Authorization = { env = "WY_PAGE_LEGACY", prefix = "Bearer " }
+X-Service = { secret = "service", store = "service" }
+X-Desktop = { secret = "current" }
+""")
+        legacy, current, rotated, service = ("ghp_" + letter * 36 for letter in "abcd")
+        values = [legacy, current, rotated, service]
+        desktop = MemoryStore({"current": current})
+        self.enterContext(patch.dict(os.environ, WY_PAGE_LEGACY=legacy, WY_PAGE_SERVICE=service))
+        self.enterContext(patch("src.wyrit.credentials._desktop", return_value=desktop))
+        logger = logging.getLogger("wyrit.tests.credential_page")
+
+        def fail_connection(resolved):
+            logger.warning("Rejected headers %s", resolved.headers)
+            raise RuntimeError(str(resolved.headers))
+
+        self.enterContext(patch("src.wyrit.configured_host._session", side_effect=fail_connection))
+        origin = "http://127.0.0.1:4790"
+        path = "/api/credentials"
+
+        def decode(response, status=200):
+            code, body, _ = response
+            for value in values:
+                self.assertNotIn(value.encode(), body)
+            self.assertEqual(code, status, body)
+            return json.loads(body)
+
+        inventory = decode(self.request(path))
+        revision = inventory["revision"]
+
+        def change(action, status=200, **payload):
+            return decode(self.request(path, {"action": action, "revision": revision, **payload},
+                                       token=self.server.change_token, origin=origin), status)
+
+        stores = {store["alias"]: store for store in inventory["stores"]}
+        self.assertTrue(stores["desktop"]["writable"])
+        self.assertFalse(stores["service"]["writable"])
+        self.assertEqual(stores["service"]["managed"], "the host environment")
+        self.assertEqual(stores["files"]["reason"], "credential directory is unavailable")
+        rows = {row["name"]: row for row in inventory["credentials"]}
+        self.assertTrue(rows["WY_PAGE_LEGACY"]["present"])
+        self.assertIsNone(rows["WY_PAGE_LEGACY"]["fingerprint"])
+        self.assertEqual(rows["current"]["fingerprint"], fingerprint(current))
+        self.assertEqual(rows["service"]["state"], "Never tested")
+        self.assertEqual(decode(self.request("/api/state"))["servers"][0]["credentials"][1]["store"], "service")
+
+        for forbidden in ("add", "rotate", "remove", "move"):
+            result = change(forbidden, 400, store="service", name="service", value=rotated)
+            self.assertIn("read-only", result["error"])
+        for headers in ({"origin": "http://example.invalid", "token": self.server.change_token},
+                        {"token": self.server.change_token}, {"origin": origin}):
+            decode(self.request(path, {"action": "rotate", "value": rotated}, **headers), 403)
+        result = change("remove", 400, store="desktop", name="current")
+        self.assertIn("gateway", result["error"])
+        self.assertEqual(desktop.values["current"], current)
+        with patch.object(desktop, "set", side_effect=RuntimeError(rotated)):
+            change("rotate", 400, store="desktop", name="current", value=rotated)
+        with self.assertLogs(logger, level="WARNING") as logs:
+            change("test", store=None, name="WY_PAGE_LEGACY")
+            change("test", store="service", name="service")
+            self.assertEqual(change("rotate", store="desktop", name="current",
+                                    value=rotated)["fingerprint"], fingerprint(rotated))
+            change("reload", store="service")
+            result = change("move", store="desktop", name="imported", server="gateway", header="Authorization")
+        self.assertIn("test failed", result["message"])
+        self.assertEqual(desktop.values["imported"], legacy)
+        self.assertEqual(desktop.values["current"], rotated)
+        self.assertIn('Authorization = { secret = "imported", store = "desktop", prefix = "Bearer " }',
+                      self.path.read_text())
+        ref = dict(load_config(self.path).servers[0].headers)["Authorization"]
+        self.assertEqual(ref, Reference("imported", "desktop", "Bearer "))
+        for value in values:
+            self.assertNotIn(value, "\n".join(logs.output))
+            for file in self.directory.rglob("*"):
+                if file.is_file():
+                    self.assertNotIn(value.encode(), file.read_bytes())
+
+        attention = decode(self.request("/api/overview"))["attention"]
+        self.assertIn({"kind": "credential", "name": "imported", "store": "desktop",
+                       "state": "Failed", "servers": ["gateway"]}, attention)
+        refreshed = decode(self.request(path))
+        revision = refreshed["revision"]
+        imported = next(row for row in refreshed["credentials"] if row["name"] == "imported")
+        self.assertEqual(imported["test"]["result"], "Failed")
+        self.assertGreater(imported["test"]["time"], 0)
+        self.assertEqual(change("add", store="desktop", name="spare", value=current)["fingerprint"],
+                         fingerprint(current))
+        change("remove", store="desktop", name="spare")
+        self.assertNotIn("spare", desktop.values)
 
     def test_overview_projects_shared_ledgers_and_recipe_store(self):
         self.path.write_text(

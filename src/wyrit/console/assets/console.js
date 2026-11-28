@@ -70,7 +70,8 @@ async function request(path, payload) {
 
 async function refresh() {
   if (page === "overview") return refreshOverview();
-  if (page === "credentials" || page === "mcpxy") return;
+  if (page === "credentials") return renderCredentials();
+  if (page === "mcpxy") return;
   if (page === "recipes") return renderRecipes();
   if (page === "monitor") {
     await refreshMonitoring(true);
@@ -135,11 +136,15 @@ function renderServers() {
     const connection = node("div");
     connection.append(health(server.health));
     if (server.reason) connection.append(node("div", server.reason + ". Check the endpoint or executable.", "prose"));
-    for (const [name, present] of Object.entries(server.headers)) {
-      const reference = server.settings.headers[name];
-      const status = present === null ? (reference.store ?? "Default store") : (present ? "Set" : "Missing");
-      connection.append(node("div", name + " · " + (reference.env ?? reference.secret) + " · " + status));
+    const credentials = node("div");
+    for (const row of server.credentials) {
+      const link = node("a", (row.store ?? "Environment") + " · " + row.state);
+      link.href = "/credentials";
+      link.title = row.name;
+      credentials.append(node("div"));
+      credentials.lastChild.append(link);
     }
+    if (!server.credentials.length) credentials.textContent = "—";
     const tools = node("div", server.tools.map(tool => tool.name).join(", ") || "—", "mono");
     const actions = node("div", undefined, "actions");
     const enabled = server.settings.enabled !== false;
@@ -150,11 +155,127 @@ function renderServers() {
         if (confirm("Remove " + server.name + "?")) change({action: "remove", name: server.name});
       }),
     );
-    return [server.name, connection, tools, actions];
+    return [server.name, connection, credentials, tools, actions];
   });
   document.getElementById("server-list").replaceChildren(
-    table(["Server", "Health", "Tools", "Actions"], rows, "No downstream servers configured.")
+    table(["Server", "Health", "Credential", "Tools", "Actions"], rows, "No downstream servers configured.")
   );
+}
+
+async function changeCredential(revision, payload) {
+  if (busy) return;
+  busy = true;
+  message("Applying credential action…");
+  try {
+    const pending = request("/api/credentials", {revision, ...payload});
+    delete payload.value;
+    const result = await pending;
+    await renderCredentials();
+    message(result.message);
+  } catch (error) {
+    message(error.message);
+  } finally {
+    busy = false;
+  }
+}
+
+function credentialForm(revision, payload, stores = []) {
+  if (busy) return;
+  const dialog = document.getElementById("credential-dialog");
+  const form = node("form");
+  const title = {add: "Add credential", rotate: "Rotate credential", move: "Move credential"}[payload.action];
+  form.append(node("h2", title));
+  if (payload.name !== undefined) form.append(node("p", payload.name));
+  if (payload.server) form.append(node("p", payload.server + " · " + payload.header));
+  const fields = node("div", undefined, "fields");
+  function field(label, input) {
+    const wrapper = node("label", label);
+    wrapper.append(input);
+    fields.append(wrapper);
+    return input;
+  }
+  let store, name, password;
+  if (stores.length) {
+    store = field("Destination store", node("select"));
+    for (const item of stores) store.append(new Option(item.alias, item.alias));
+  }
+  if (payload.name === undefined) {
+    name = field("Credential name", node("input"));
+    name.required = true;
+  }
+  if (payload.action !== "move") {
+    password = field("Credential value", node("input"));
+    password.type = "password";
+    password.autocomplete = "new-password";
+    password.required = true;
+  }
+  const submit = node("button", title, "primary");
+  submit.type = "submit";
+  const actions = node("div", undefined, "actions");
+  actions.append(submit, button("Cancel", () => dialog.close()));
+  form.append(fields, actions);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (busy) return;
+    const input = {...payload, store: store?.value ?? payload.store, name: name?.value ?? payload.name};
+    if (password) {
+      input.value = password.value;
+      password.value = "";
+    }
+    dialog.close();
+    changeCredential(revision, input);
+  });
+  dialog.onclose = () => dialog.replaceChildren();
+  dialog.replaceChildren(form);
+  dialog.showModal();
+}
+
+async function renderCredentials() {
+  const data = await request("/api/credentials");
+  const change = payload => changeCredential(data.revision, payload);
+  const stores = new Map(data.stores.map(store => [store.alias, store]));
+  const writable = data.stores.filter(store => store.writable && store.available);
+  const storesTable = table(["Store", "Type", "Access", "Availability", "Actions"], data.stores.map(store => {
+    const actions = node("div", undefined, "actions");
+    if (store.writable && store.available) {
+      actions.append(button("Add", () => credentialForm(data.revision, {action: "add", store: store.alias})));
+    }
+    if (store.managed) actions.append(node("span", "Manage in " + store.managed + "."));
+    actions.append(button("Reload", () => change({action: "reload", store: store.alias})));
+    return [store.alias, store.type, store.writable ? "Writable" : "Read-only",
+      store.available ? "Available" : store.reason, actions];
+  }), "No credential stores configured.");
+  document.getElementById("credential-stores").replaceChildren(storesTable);
+  const rows = data.credentials.map(row => {
+    const target = {store: row.store, name: row.name, field: row.field};
+    const actions = node("div", undefined, "actions");
+    actions.append(button("Test", () => change({action: "test", ...target})));
+    const store = stores.get(row.store);
+    if (store?.writable && store.available) {
+      actions.append(button("Rotate", () => credentialForm(data.revision, {action: "rotate", ...target})),
+        button("Remove", () => {
+          if (confirm("Remove " + row.name + "?")) change({action: "remove", ...target});
+        }));
+    }
+    const uses = node("div");
+    for (const use of row.uses) {
+      const line = node("div", use.server + " · " + use.header);
+      if (row.store === null && row.state !== "Unavailable" && writable.length) {
+        line.append(button("Move", () => credentialForm(data.revision, {action: "move", ...use}, writable)));
+      }
+      uses.append(line);
+    }
+    if (!row.uses.length) uses.textContent = "—";
+    const status = node("div", row.state);
+    if (row.present !== null) status.append(node("div", row.present ? "Variable set" : "Variable unset"));
+    const tested = row.test ? row.test.result + " · " + timeLabel(row.test.time) : "—";
+    return [row.field ? row.name + " · " + row.field : row.name, row.store ?? "Environment",
+      uses, row.fingerprint ?? "—", row.updated ? timeLabel(Date.parse(row.updated) / 1000) : "—",
+      status, tested, actions];
+  });
+  document.getElementById("credential-list").replaceChildren(
+    table(["Credential", "Store", "Referencing servers", "Fingerprint", "Updated", "State", "Last test", "Actions"],
+      rows, "No credentials found."));
 }
 
 function addHeader(name = "", reference = {}, presence = "") {
@@ -787,6 +908,8 @@ function renderOverview(data) {
     const runs = count === 1 ? "run" : "runs";
     const [sentence, action, href] = {
       server: [item.name + " is down.", "Manage servers", "/servers"],
+      credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
+        "Manage credentials", "/credentials"],
       recipe: [item.name + " is waiting for review.", "Review recipes", "/recipes"],
       writes: [values.writes_denied + (values.writes_denied === 1 ?
         " write was denied today." : " writes were denied today."), "Review write policy", "/policy#policy"],
@@ -796,9 +919,10 @@ function renderOverview(data) {
     const link = node("a", action);
     link.href = href;
     const row = node("li");
-    row.append(node("p", sentence),
-      item.refs ? sources(item.refs, "Evidence") : node("span", "Recipe status: " + item.state, "muted"),
-      link);
+    row.append(node("p", sentence));
+    if (item.refs) row.append(sources(item.refs, "Evidence"));
+    if (item.kind === "recipe") row.append(node("span", "Recipe status: " + item.state, "muted"));
+    row.append(link);
     list.append(row);
   }
   document.getElementById("needs-you").replaceChildren(data.attention.length ? list :
@@ -931,6 +1055,9 @@ theme.addEventListener("change", () => {
   document.documentElement.dataset.theme = theme.value;
 });
 document.getElementById("reload").addEventListener("click", () => change({action: "reload"}));
+document.getElementById("refresh-credentials").addEventListener("click", () => {
+  if (!busy) renderCredentials().catch(error => message(error.message));
+});
 document.getElementById("add").addEventListener("click", () => openEditor());
 document.getElementById("cancel").addEventListener("click", () => { editor.hidden = true; });
 document.getElementById("test").addEventListener("click", () => submitServer("test"));

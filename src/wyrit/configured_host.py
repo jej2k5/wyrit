@@ -383,7 +383,7 @@ class ConfiguredHost:
                 self._update(slot, "connecting", reason)
 
     async def _connect(self, slot, ready):
-        with _private_transport() if _uses_store(slot.config) else nullcontext():
+        with _private_transport() if slot.config.headers else nullcontext():
             server, secrets = await _resolve_headers(slot.config, slot.credentials)
             slot.active_secrets = secrets
             reason = "Downstream connection failed"
@@ -402,7 +402,7 @@ class ConfiguredHost:
                 slot.active_secrets = frozenset()
             return reason
 
-    def reload(self, config):
+    def reload(self, config, *, refresh_credentials=(), refresh_name=None):
         """Apply a validated HostConfig or load and validate a TOML path."""
         if isinstance(config, (str, PathLike)):
             config = load_config(config)
@@ -412,6 +412,7 @@ class ConfiguredHost:
                 raise RuntimeError("Configured host is closed")
             credentials = replace(config.credentials)
             retired_stores = credentials.reuse_remote_stores(self._credentials)
+            credentials.clear_remote_cache(refresh_credentials)
             self._credentials = credentials
             with self._lock:
                 old = self._servers
@@ -422,6 +423,8 @@ class ConfiguredHost:
                     slot = old.get(server.name)
                     reusable = slot and slot.config == server and all(
                         slot.credentials.store_signature(ref.store) == credentials.store_signature(ref.store)
+                        and (credentials.selection(ref.store)[0] not in refresh_credentials
+                             or refresh_name is not None and ref.name != refresh_name)
                         for _, ref in server.headers if isinstance(ref, Reference)
                     )
                     if reusable:
@@ -454,6 +457,12 @@ class ConfiguredHost:
                 self._portal.call(started.wait)
             self.recipes()
 
+    def credential_users(self, kind, name):
+        with self._lock:
+            return {slot.config.name for slot in self._servers.values()
+                    for _, ref in slot.config.headers if isinstance(ref, Reference)
+                    and ref.name == name and slot.credentials.selection(ref.store)[1] == kind}
+
     def inventory(self):
         with self._lock:
             return {
@@ -466,7 +475,7 @@ class ConfiguredHost:
         credentials.reuse_remote_stores(Credentials())
 
         async def discover():
-            with anyio.fail_after(15), (_private_transport() if _uses_store(server) else nullcontext()):
+            with anyio.fail_after(15), (_private_transport() if server.headers else nullcontext()):
                 resolved, active = await _resolve_headers(server, credentials)
                 async with _session(resolved) as connection:
                     adapter = await MCPAdapter.discover(

@@ -113,9 +113,13 @@ class Credentials:
     _cloud_lock: Lock = field(default_factory=Lock, init=False, compare=False, repr=False)
 
     def clear_cloud_cache(self):
+        self.clear_remote_cache(dict(self.stores))
+
+    def clear_remote_cache(self, aliases):
         with self._cloud_lock:
-            for store in self._cloud_stores.values():
-                store.clear()
+            for alias in aliases:
+                if alias in self._cloud_stores:
+                    self._cloud_stores[alias].clear()
 
     def reuse_remote_stores(self, previous):
         retired = []

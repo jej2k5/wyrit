@@ -13,6 +13,7 @@ from ..capture import contains_credential
 from ..credentials import CloudCredentialError
 from ..host_config import ConfigError, _ENV_NAME, load_config, validate_config
 from ..mcp_adapter import _contains_secret
+from .credential_page import CredentialPage
 
 
 def _literal(value):
@@ -75,6 +76,7 @@ class Configuration:
         self.host = host
         self.lock = Lock()
         self.secrets = {change_token}
+        self.credentials = CredentialPage(self)
 
     def _read(self):
         content = self.path.read_bytes()
@@ -95,13 +97,15 @@ class Configuration:
                 continue
             for reference in headers.values():
                 env = reference.get("env") if isinstance(reference, dict) else None
-                if isinstance(env, str) and os.environ.get(env):
-                    self.secrets.add(os.environ[env])
+                value = os.environ.get(env) if isinstance(env, str) else None
+                if value:
+                    self.secrets.add(value)
 
     def state(self):
         content, data = self._read()
-        config = load_config(self.path)
+        config = load_config(self.path, resolve_environment=False)
         inventory = self.host.inventory()
+        _, credentials = self.credentials.rows(self.credentials.context())
         servers = []
         for server in config.servers:
             settings = data["servers"][server.name]
@@ -113,6 +117,8 @@ class Configuration:
                 "settings": settings,
                 "health": health.status if health else ("pending" if server.enabled else "disabled"),
                 "reason": health.reason if health else None,
+                "credentials": [{"store": row["store"], "state": row["state"], "name": row["name"]}
+                                for row in credentials if any(use["server"] == server.name for use in row["uses"])],
                 "headers": {name: bool(os.environ.get(ref["env"])) if "env" in ref else None
                             for name, ref in settings.get("headers", {}).items()},
                 "tools": [
@@ -129,7 +135,7 @@ class Configuration:
             "revision": sha256(content).hexdigest(),
         }
 
-    def apply(self, request):
+    def apply(self, request, *, before_save=None):
         original, data = self._read()
         action = request.get("action")
         if action == "header_status":
@@ -162,6 +168,16 @@ class Configuration:
                 self._server(servers, previous)
                 del servers[previous]
             servers[name] = request.get("settings")
+        elif action == "move_credential" and before_save is not None:
+            server = self._server(servers, name)
+            header = request["header"]
+            previous = server.get("headers", {}).get(header, {})
+            if "env" not in previous:
+                raise ConfigError("Select a server header using an environment variable.")
+            replacement = {"secret": request["secret"], "store": request["store"]}
+            if "prefix" in previous:
+                replacement["prefix"] = previous["prefix"]
+            server["headers"][header] = replacement
         else:
             server = self._server(servers, name)
             self._edit_server(action, request, name, servers, server)
@@ -198,6 +214,10 @@ class Configuration:
             backup = self.path.with_name(self.path.name + ".bak")
             staged_backup = _stage(self.path, original)
             try:
+                if before_save is not None:
+                    before_save()
+                if self.path.read_bytes() != original:
+                    raise ConfigError("The file changed during the edit. Refresh and try again.")
                 os.replace(staged_backup, backup)
                 os.replace(candidate, self.path)
             finally:
