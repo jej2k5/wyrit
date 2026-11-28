@@ -1,0 +1,21 @@
+# Phase 25 handoff
+
+Configure either read-only store under `[credentials.stores.NAME]`. Select it as the default or set `store` on an HTTPS server header reference. See `wyrit.example.toml` for examples. Configure `cache_seconds` to control the in-memory cache. It defaults to 300. Set it to 0 to disable caching. Reload preserves unchanged sessions and store caches. Changing a store configuration clears its cache and reconnects the servers that reference it. If a store refuses a lookup, the host names the credential and store and blocks that server connection. Remote lookup refusals are cached for five seconds, and connection retries back off exponentially up to 60 seconds.
+
+## Vault
+
+Use an HTTPS Vault origin, a KV v2 `mount` (default `secret`), an optional `path` prefix, and a `field` containing the credential string. The credential name follows the prefix. Set `namespace` for Vault Enterprise or `ca_bundle` for a private CA. The host verifies TLS and refuses redirects.
+
+Give the host a `token_file`, or configure `role_id` and `secret_id_file` for the default AppRole mount. File paths are relative to the configuration file unless absolute. Protect authentication files with owner-only permissions. The Vault policy needs read access to the appropriate KV data paths. File tokens also need access to `auth/token/lookup-self`. Grant `auth/token/renew-self` for renewable tokens. After the first successful authentication, the host schedules renewal roughly two-thirds of the way through each renewable lease, even when no credential lookups occur. The authentication lease is independent of the credential value cache. A failed renewal invalidates cached values and briefly refuses new lookups before allowing reauthentication. Store replacement or host shutdown cancels scheduled renewal. Configure the AppRole SecretID for new logins after lease expiration, renewal failure, store replacement, or restart. [Vault token API](https://developer.hashicorp.com/vault/api-docs/auth/token)
+
+For a live check, set up a test KV v2 secret and an HTTPS MCP server named `vault-check` that accepts it, then run `python -m wyrit.credentials --config wyrit.toml test vault-check`. Exercise each configured authentication mode. For renewal, use a short renewable lease. Keep the configured host running beyond two-thirds of the lease without connecting another server. Use Vault audit events to confirm renewal, then connect a second server after the original expiry and confirm it can resolve its credential. Remove read access and use a fresh lookup to verify the connection fails with a safe error.
+
+## 1Password
+
+Set `vault`, optionally set `field` (default `password`), and use `items` to map credential names to 1Password item names or IDs. Header references can override the field for either store. Use IDs for 1Password names containing characters outside the supported secret reference syntax. [1Password secret reference syntax](https://www.1password.dev/cli/secret-reference-syntax)
+
+For desktop authentication, install `op` on the host's PATH and enable the 1Password desktop app's CLI integration for that host user. For a service account, install `wyrit[1password]` and set `service_account_token_file` to an owner-only file. The official Python SDK authenticates in process in file mode because the CLI expects service-account tokens in the process environment. [CLI service-account authentication](https://www.1password.dev/service-accounts/use-with-1password-cli), [Python SDK authentication](https://github.com/1Password/onepassword-sdk-python#option-2-1password-service-account)
+
+For a live check, reference a test item's field from an HTTPS MCP server named `op-check` and run `python -m wyrit.credentials --config wyrit.toml test op-check` as the host user. Approve the desktop prompt in CLI mode. Repeat with file mode and a service account scoped to read the test vault. Confirm each check reports only the connection result, then rename the mapped item or remove service-account access and retry with a fresh process to verify the connection fails.
+
+Authentication files use Wyrit's secure file reader, which requires directory-relative opens and no-follow support. Run `python -m unittest discover -s tests` for offline verification. The live checks require provisioned provider accounts and an HTTPS MCP server.

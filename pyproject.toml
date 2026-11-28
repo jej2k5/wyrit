@@ -12,6 +12,7 @@ dependencies = ["anyio>=4,<5", "jsonschema>=4.18,<5", "mcp>=1.8,<2", "referencin
 aws = ["boto3>=1.34,<2"]
 gcp = ["google-cloud-secret-manager>=2.20,<3"]
 azure = ["azure-identity>=1.16,<2", "azure-keyvault-secrets>=4.8,<5"]
+1password = ["onepassword-sdk>=0.4.2,<0.5"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

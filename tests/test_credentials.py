@@ -3,14 +3,16 @@ import json
 import logging
 import os
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import anyio
 import httpx
 from anyio.from_thread import start_blocking_portal
 
@@ -87,12 +89,38 @@ class CredentialTests(unittest.TestCase):
             side_effect={"keychain": self.primary, "wincred": self.secondary}.__getitem__,
         ))
 
+    def test_credential_retry_backoff_caps_and_resets_after_recovery(self):
+        host = ConfiguredHost(None)
+        slot = SimpleNamespace(generation=0)
+        refusal = CredentialError("Credential 'github' in store 'office': unavailable")
+        connect = AsyncMock(side_effect=[refusal] * 8 + ["Session ended", refusal])
+
+        class StopSupervision(Exception):
+            pass
+
+        delays = []
+
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 10:
+                raise StopSupervision
+
+        with patch.object(host, "_connect", connect), patch.object(host, "_update"), \
+                patch("src.wyrit.configured_host.anyio.sleep", side_effect=sleep):
+            async def supervise():
+                await host._supervise(slot, task_status=Mock())
+
+            with self.assertRaises(StopSupervision):
+                anyio.run(supervise)
+        self.assertEqual(delays, [1, 2, 4, 8, 16, 32, 60, 60, 0.25, 1])
+
     def test_host_resolves_only_at_connection_and_filters_echoes(self):
         self.assert_private_connection(load_config(self.path))
         self.assertEqual(self.primary.reads, ["github"])
         self.assertEqual(self.secondary.reads, ["service"])
 
-    def assert_private_connection(self, config, *, in_host_environment=False, reload_config=False):
+    def assert_private_connection(self, config, *, in_host_environment=False, reload_config=False,
+                                  change_selected_store=False):
         requests = []
 
         def downstream(request):
@@ -123,7 +151,21 @@ class CredentialTests(unittest.TestCase):
                 self.assertNotIn(FAKE_VALUE, json.dumps(host.catalog(None), default=str))
                 self.assert_guest_reply_and_ledger(host)
                 if reload_config:
+                    initializations = sum(method == "initialize" for method, _ in requests)
                     host.reload(config)
+                    self.assertEqual(sum(method == "initialize" for method, _ in requests), initializations)
+                if change_selected_store:
+                    stores = dict(config.credentials.stores)
+                    stores["unused"] = StoreConfig("env", prefix="UNUSED_")
+                    host.reload(replace(config, credentials=replace(
+                        config.credentials, stores=tuple(stores.items()),
+                    )))
+                    self.assertEqual(sum(method == "initialize" for method, _ in requests), initializations)
+                    stores["office"] = replace(stores["office"], cache_seconds=0)
+                    host.reload(replace(config, credentials=replace(
+                        config.credentials, stores=tuple(stores.items()),
+                    )))
+                    self.assertEqual(sum(method == "initialize" for method, _ in requests), initializations + 1)
         self.assertNotIn(FAKE_VALUE, "\n".join(captured.output))
         self.assertNotIn(FAKE_VALUE, repr([record.__dict__ for record in captured.records]))
         self.assertEqual(any(FAKE_VALUE in value for value in os.environ.values()), in_host_environment)
@@ -134,7 +176,7 @@ class CredentialTests(unittest.TestCase):
             self.assertEqual(headers["X-Service-Key"], "another-value")
             self.assertEqual(headers["X-Legacy"], "legacy-value")
 
-    def test_cloud_headers_are_private_and_reloaded(self):
+    def test_cloud_headers_are_private_and_sessions_survive_reload(self):
         for kind, options, method, result in (
             ("aws", 'region = "us-east-1"', "get_secret_value",
              {"SecretString": FAKE_VALUE}),
@@ -156,8 +198,62 @@ class CredentialTests(unittest.TestCase):
 
                 getattr(client, method).side_effect = reply
                 with patch("src.wyrit.credentials.cloud._client", return_value=client):
-                    self.assert_private_connection(load_config(self.path), reload_config=True)
+                    self.assert_private_connection(
+                        load_config(self.path), reload_config=True, change_selected_store=True,
+                    )
                 self.assertEqual(getattr(client, method).call_count, 2)
+
+    def test_vault_and_onepassword_headers_use_the_private_connection_path(self):
+        (self.directory / "auth").write_text("local-" + "authentication")
+        (self.directory / "auth").chmod(0o600)
+
+        def vault_reply(request):
+            logging.getLogger("test.credential_wire").warning("provider payload: %s", FAKE_VALUE)
+            if request.url.path.endswith("/lookup-self"):
+                return httpx.Response(200, json={"data": {"ttl": 0, "renewable": False}})
+            return httpx.Response(200, json={"data": {"data": {"access": FAKE_VALUE}}})
+
+        with patch("src.wyrit.credentials.remote._vault_client", side_effect=lambda config: httpx.Client(
+            base_url=config.address, transport=httpx.MockTransport(vault_reply),
+        )):
+            self.write_server_store_config("vault", """
+address = "https://vault.example.invalid"
+field = "access"
+token_file = "auth"
+""")
+            self.assert_private_connection(load_config(self.path), reload_config=True)
+
+        with patch("src.wyrit.credentials.remote._op_sdk_read", return_value=FAKE_VALUE):
+            self.write_server_store_config("1password", """
+vault = "Production"
+service_account_token_file = "auth"
+""")
+            self.assert_private_connection(load_config(self.path), reload_config=True)
+
+    def test_console_connection_check_redacts_vault_failure(self):
+        import tomllib
+
+        self.write_server_store_config("vault", """
+address = "https://vault.example.invalid"
+field = "access"
+token_file = "auth"
+""")
+        auth = self.directory / "auth"
+        auth.write_text(FAKE_VALUE)
+        auth.chmod(0o600)
+        settings = tomllib.loads(self.path.read_text())["servers"]["remote"]
+        transport = httpx.MockTransport(lambda request: httpx.Response(403, json={"errors": [FAKE_VALUE]}))
+        with start_blocking_portal() as portal, patch(
+            "src.wyrit.credentials.remote._vault_client",
+            return_value=httpx.Client(base_url="https://vault.example.invalid", transport=transport),
+        ), patch("src.wyrit.configured_host._session") as session:
+            host = ConfiguredHost(portal)
+            console = Configuration(self.path, host, "console-change")
+            with self.assertRaisesRegex(ConfigError, "github.*office.*access denied") as caught:
+                console.apply({"action": "test", "name": "remote", "previous": "remote", "settings": settings})
+            self.assertNotIn(FAKE_VALUE, str(caught.exception))
+            session.assert_not_called()
+            host.close()
 
     def test_console_connection_check_reports_cloud_failure_safely(self):
         import tomllib

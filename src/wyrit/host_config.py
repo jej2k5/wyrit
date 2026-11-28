@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
-from .credentials import CLOUD_TYPES, DESKTOP_TYPES, SERVER_TYPES, Credentials, Reference, StoreConfig, valid_name
+from .credentials import DESKTOP_TYPES, REMOTE_TYPES, SERVER_TYPES, Credentials, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
@@ -102,6 +102,49 @@ def _require_https_for_headers(url, headers, location):
         raise ConfigError(f"{location}.headers: credential headers require HTTPS")
 
 
+def _remote_options(kind, settings, location, directory):
+    if kind not in ("vault", "1password"):
+        return {}
+
+    def string(key, default=None, pattern=r"[ -~]+"):
+        value = settings.get(key, default)
+        if not valid_name(value) or not re.fullmatch(pattern, value):
+            raise ConfigError(f"{location}.{key}: invalid or missing setting")
+        return value
+
+    def file(key):
+        if key in settings:
+            return directory / string(key)
+        return None
+
+    if kind == "vault":
+        address = settings.get("address")
+        if (not _valid_url(address) or urlsplit(address).scheme != "https"
+                or urlsplit(address).path not in ("", "/") or "?" in address):
+            raise ConfigError(f"{location}.address: expected an HTTPS Vault origin")
+        token_file = file("token_file")
+        secret_id_file = file("secret_id_file")
+        role_id = string("role_id") if "role_id" in settings else None
+        if not (token_file and not role_id and not secret_id_file or
+                not token_file and role_id and secret_id_file):
+            raise ConfigError(f"{location}: specify token_file or both role_id and secret_id_file")
+        return dict(
+            address=address.rstrip("/"), mount=string("mount", "secret"),
+            vault_path=string("path").strip("/") if settings.get("path", "") != "" else "",
+            field=string("field"), namespace=string("namespace") if "namespace" in settings else None,
+            token_file=token_file, role_id=role_id, secret_id_file=secret_id_file,
+            ca_bundle=file("ca_bundle"),
+        )
+
+    items = settings.get("items", {})
+    if not isinstance(items, dict) or any(not valid_name(k) or not valid_name(v) for k, v in items.items()):
+        raise ConfigError(f"{location}.items: expected a mapping of credential names to item names")
+    return dict(
+        vault=string("vault"), field=string("field", "password"),
+        items=tuple(sorted(items.items())), token_file=file("service_account_token_file"),
+    )
+
+
 def _credentials(table, config_directory):
     _keys(table, {"default", "stores"}, "credentials")
     stores = table.get("stores", {})
@@ -114,10 +157,15 @@ def _credentials(table, config_directory):
             raise ConfigError("credentials.stores: invalid store name")
         common = {"type", "cache_seconds"}
         cloud_options = {"aws": {"region", "prefix"}, "gcp": {"project", "version"}, "azure": {"vault_url"}}
-        options = {"file": {"path"}, "env": {"prefix"}, **cloud_options}
+        options = {
+            "file": {"path"}, "env": {"prefix"}, **cloud_options,
+            "vault": {"address", "mount", "path", "field", "namespace",
+                      "token_file", "role_id", "secret_id_file", "ca_bundle"},
+            "1password": {"vault", "field", "items", "service_account_token_file"},
+        }
         _keys(settings, common | set().union(*options.values()), location)
         kind = settings.get("type")
-        kinds = DESKTOP_TYPES + SERVER_TYPES + CLOUD_TYPES
+        kinds = DESKTOP_TYPES + SERVER_TYPES + REMOTE_TYPES
         if kind not in kinds:
             raise ConfigError(f"{location}.type: expected one of {', '.join(kinds)}")
         _keys(settings, common | options.get(kind, set()), location)
@@ -139,7 +187,7 @@ def _credentials(table, config_directory):
             or urlsplit(vault_url).path not in ("", "/") or "?" in vault_url
         ):
             raise ConfigError(f"{location}.vault_url: expected an HTTPS vault origin")
-        path = settings.get("path", "/run/secrets")
+        path = settings.get("path", "/run/secrets") if kind == "file" else "/run/secrets"
         if not isinstance(path, str) or not path.strip() or "\0" in path:
             raise ConfigError(f"{location}.path: expected a nonempty directory path")
         prefix = settings.get("prefix", "")
@@ -152,6 +200,7 @@ def _credentials(table, config_directory):
         definitions.append((name, StoreConfig(
             kind, seconds, config_directory / path, prefix,
             region=region, project=project, version=version, vault_url=vault_url,
+            **_remote_options(kind, settings, location, config_directory),
         )))
     default = table.get("default", "auto")
     if default != "auto" and (not valid_name(default) or default not in stores):
@@ -170,9 +219,9 @@ def _reference(reference, location, credentials):
         raise ConfigError(f"{location}.store: expected a configured store name or auto")
 
     if reference.field is not None and (
-        not valid_name(reference.field) or credentials.selection(reference.store)[1] != "aws"
+        not valid_name(reference.field) or credentials.selection(reference.store)[1] not in ("aws", "vault", "1password")
     ):
-        raise ConfigError(f"{location}.field: expected a nonempty JSON field name for an AWS store")
+        raise ConfigError(f"{location}.field: expected a nonempty field name for an AWS, Vault or 1Password store")
 
 
 def _headers(table, location, environ, secrets, credentials, *, enabled):

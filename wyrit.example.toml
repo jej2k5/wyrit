@@ -44,6 +44,25 @@ default = "auto"  # Use the desktop store for this platform.
 # type = "azure"
 # vault_url = "https://my-vault.vault.azure.net"
 
+# [credentials.stores.vault-prod]
+# type = "vault"
+# address = "https://vault.example.com"
+# mount = "secret"
+# path = "production/services"
+# field = "access"
+# token_file = "/run/secrets/vault-token"
+# For AppRole, replace token_file with role_id and secret_id_file.
+# namespace = "team"
+# ca_bundle = "/etc/ssl/team-ca.pem"
+#
+# [credentials.stores.op-prod]
+# type = "1password"
+# vault = "Production"
+# field = "password"
+# items = { github = "GitHub API" }
+# Uses op with desktop integration by default. For file authentication,
+# install 'wyrit[1password]' and set service_account_token_file.
+
 [servers]
 
 # [servers.local]

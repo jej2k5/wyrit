@@ -78,11 +78,23 @@ class StoreConfig:
     project: str | None = None
     version: str = "latest"
     vault_url: str | None = None
+    address: str | None = None
+    mount: str = "secret"
+    vault_path: str = ""
+    field: str | None = None
+    namespace: str | None = None
+    token_file: Path | None = None
+    role_id: str | None = None
+    secret_id_file: Path | None = None
+    ca_bundle: Path | None = None
+    vault: str | None = None
+    items: tuple[tuple[str, str], ...] = ()
 
 
 DESKTOP_TYPES = ("keychain", "libsecret", "wincred")
 SERVER_TYPES = ("file", "systemd", "env")
 CLOUD_TYPES = ("aws", "gcp", "azure")
+REMOTE_TYPES = CLOUD_TYPES + ("vault", "1password")
 
 
 def _desktop(store_type):
@@ -105,6 +117,31 @@ class Credentials:
             for store in self._cloud_stores.values():
                 store.clear()
 
+    def reuse_remote_stores(self, previous):
+        retired = []
+        old_configs = dict(previous.stores)
+        configs = dict(self.stores)
+        with previous._cloud_lock:
+            for alias, store in previous._cloud_stores.items():
+                if configs.get(alias) == old_configs[alias]:
+                    self._cloud_stores[alias] = store
+                else:
+                    retired.append(store)
+        for alias, config in self.stores:
+            if config.type in REMOTE_TYPES:
+                self.open(alias)
+        return retired
+
+    def close_remote_stores(self):
+        with self._cloud_lock:
+            stores = tuple(self._cloud_stores.values())
+        for store in stores:
+            store.close()
+
+    def store_signature(self, store):
+        alias, kind = self.selection(store)
+        return alias, kind, dict(self.stores).get(alias)
+
     def selection(self, store=None):
         alias = self.default if store is None else store
         if alias == "auto":
@@ -123,12 +160,14 @@ class Credentials:
         if kind in DESKTOP_TYPES:
             return _desktop(kind)
         config = dict(self.stores)[alias]
-        if kind in CLOUD_TYPES:
+        if kind in REMOTE_TYPES:
             from .cloud import CloudStore
+            from .remote import OnePasswordStore, VaultStore
 
             with self._cloud_lock:
                 if alias not in self._cloud_stores:
-                    self._cloud_stores[alias] = CloudStore(config)
+                    factory = {"vault": VaultStore, "1password": OnePasswordStore}.get(kind, CloudStore)
+                    self._cloud_stores[alias] = factory(config)
                 return self._cloud_stores[alias]
         if kind == "file":
             return FileStore(config.path)
@@ -152,7 +191,7 @@ class Credentials:
         label = self.label(reference)
         try:
             store = self.open(reference.store)
-            if kind in CLOUD_TYPES:
+            if kind in REMOTE_TYPES:
                 value = store.get(reference.name, reference.field)
             elif kind in SERVER_TYPES:
                 value = store.get(reference.name)
@@ -160,7 +199,7 @@ class Credentials:
                 available, _ = store.available()
                 value = store.get(reference.name) if available else None
         except StoreRefusal as error:
-            error_type = CloudCredentialError if kind in CLOUD_TYPES else CredentialError
+            error_type = CloudCredentialError if kind in REMOTE_TYPES else CredentialError
             raise error_type(f"{label}: {error}") from None
         except Exception:
             raise CredentialError(f"{label}: lookup failed") from None

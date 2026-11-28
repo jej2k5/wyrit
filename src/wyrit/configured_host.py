@@ -22,7 +22,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, sidecar
-from .credentials import CLOUD_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
+from .credentials import REMOTE_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
 from .credentials import cloud
 from .host_config import ConfigError, ServerConfig, load_config, validate_config
 from .invocation import CallError
@@ -81,7 +81,7 @@ async def _resolve_headers(server, credentials):
     for name, value in server.headers:
         if isinstance(value, Reference):
             reference = value
-            if credentials.selection(reference.store)[1] in CLOUD_TYPES:
+            if credentials.selection(reference.store)[1] in REMOTE_TYPES:
                 try:
                     with anyio.fail_after(cloud.LOOKUP_TIMEOUT):
                         raw, value = await anyio.to_thread.run_sync(
@@ -252,6 +252,8 @@ class ConfiguredHost:
         self._lock = Lock()
         self._reload_lock = Lock()
         self._servers = {}
+        self._credentials = Credentials()
+        self._recipe_write_lock = Lock()
         self._env_secrets = frozenset()
         self._closed = False
         self._budgets = RunBudgets()
@@ -353,12 +355,15 @@ class ConfiguredHost:
         with anyio.CancelScope() as scope:
             task_status.started((scope, ready))
             delay = 0.25
+            credential_delay = 1
             while True:
                 reason = "Downstream connection failed"
                 generation = slot.generation
+                credential_failed = False
                 try:
                     reason = await self._connect(slot, ready)
                 except CredentialError as error:
+                    credential_failed = True
                     reason = str(error)
                 except Exception:
                     # Transport and SDK exceptions can contain credentials.
@@ -366,10 +371,15 @@ class ConfiguredHost:
                 finally:
                     self._update(slot, "down", reason)
                     ready.set()
-                if slot.generation != generation:
-                    delay = 0.25
-                await anyio.sleep(delay)
-                delay = min(2, delay * 2)
+                if credential_failed:
+                    await anyio.sleep(credential_delay)
+                    credential_delay = min(60, credential_delay * 2)
+                else:
+                    credential_delay = 1
+                    if slot.generation != generation:
+                        delay = 0.25
+                    await anyio.sleep(delay)
+                    delay = min(2, delay * 2)
                 self._update(slot, "connecting", reason)
 
     async def _connect(self, slot, ready):
@@ -401,6 +411,8 @@ class ConfiguredHost:
             if self._closed:
                 raise RuntimeError("Configured host is closed")
             credentials = replace(config.credentials)
+            retired_stores = credentials.reuse_remote_stores(self._credentials)
+            self._credentials = credentials
             with self._lock:
                 old = self._servers
                 new = {}
@@ -408,13 +420,12 @@ class ConfiguredHost:
                     if not server.enabled:
                         continue
                     slot = old.get(server.name)
-                    uses_cloud = any(
-                        isinstance(ref, Reference) and credentials.selection(ref.store)[1] in CLOUD_TYPES
-                        for _, ref in server.headers
+                    reusable = slot and slot.config == server and all(
+                        slot.credentials.store_signature(ref.store) == credentials.store_signature(ref.store)
+                        for _, ref in server.headers if isinstance(ref, Reference)
                     )
-                    reusable = slot and not uses_cloud and slot.config == server and (
-                        not _uses_store(server) or slot.credentials == credentials
-                    )
+                    if reusable:
+                        slot.credentials = credentials
                     new[server.name] = slot if reusable else _Server(server, credentials)
                 self._servers = new
                 self._env_secrets = config.secrets
@@ -432,8 +443,8 @@ class ConfiguredHost:
                         slot.health_record = None
                     self._record_health(slot)
             self._stop(slot for name, slot in old.items() if new.get(name) is not slot)
-            for slot in old.values():
-                slot.credentials.clear_cloud_cache()
+            for store in retired_stores:
+                store.close()
             ready = []
             for name, slot in new.items():
                 if old.get(name) is not slot:
@@ -452,6 +463,7 @@ class ConfiguredHost:
 
     def test_connection(self, server, secrets, credentials=None):
         credentials = replace(credentials) if credentials is not None else Credentials()
+        credentials.reuse_remote_stores(Credentials())
 
         async def discover():
             with anyio.fail_after(15), (_private_transport() if _uses_store(server) else nullcontext()):
@@ -473,7 +485,7 @@ class ConfiguredHost:
         except Exception as error:
             raise ConnectionTestError(error) from None
         finally:
-            credentials.clear_cloud_cache()
+            credentials.close_remote_stores()
 
     def _stop(self, slots):
         slots = tuple(slots)
@@ -491,8 +503,7 @@ class ConfiguredHost:
                 self._servers = {}
                 self._closed = True
             self._stop(slots)
-            for slot in slots:
-                slot.credentials.clear_cloud_cache()
+            self._credentials.close_remote_stores()
 
     def _safe_capabilities(self, capabilities):
         if not self._secrets:
@@ -543,16 +554,20 @@ class ConfiguredHost:
             return self._recipes.entries(capabilities, self._secrets, details=details)
 
     def propose_recipe(self, name, description, input_schema, source, allowed):
-        with self._lock:
-            capabilities = self._recipe_capabilities(self._routes(), allowed)
-            return self._recipes.propose(name, description, input_schema, source,
-                                         capabilities, self._secrets)
+        with self._recipe_write_lock:
+            with self._lock:
+                recipes = self._recipes
+                capabilities = self._recipe_capabilities(self._routes(), allowed)
+                secrets = self._secrets
+            return recipes.propose(name, description, input_schema, source, capabilities, secrets)
 
     def change_recipe(self, action, name, revision, operator, console_secrets):
-        with self._lock:
-            capabilities = self._recipe_capabilities(self._routes())
-            self._recipes.change(action, name, revision, operator, capabilities,
-                                 self._secrets | console_secrets)
+        with self._recipe_write_lock:
+            with self._lock:
+                recipes = self._recipes
+                capabilities = self._recipe_capabilities(self._routes())
+                secrets = self._secrets | console_secrets
+            recipes.change(action, name, revision, operator, capabilities, secrets)
 
     @property
     def ids(self):
