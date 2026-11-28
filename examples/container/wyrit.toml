@@ -1,0 +1,14 @@
+[credentials]
+default = "mounted"
+
+[credentials.stores.mounted]
+type = "file"
+
+[servers.remote]
+namespace = "remote"
+transport = "http"
+url = "https://mcp.example.com/mcp"
+expose = ["list_items"]
+
+[servers.remote.headers]
+Authorization = { secret = "github", prefix = "Bearer " }

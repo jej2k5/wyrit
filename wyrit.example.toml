@@ -13,7 +13,19 @@ default = "auto"  # Use the desktop store for this platform.
 
 # [credentials.stores.work]
 # type = "keychain"  # Or libsecret on Linux, or wincred on Windows.
-# cache_seconds = 300  # Maximum permitted cache lifetime. Desktop lookups run at each connection.
+# cache_seconds = 300  # Maximum permitted cache lifetime. Lookups run at each connection.
+
+# For a container, set credentials.default to "mounted".
+# [credentials.stores.mounted]
+# type = "file"
+# path = "/run/secrets"  # Default. Relative paths are based on the config file.
+
+# [credentials.stores.service]
+# type = "systemd"  # Reads from CREDENTIALS_DIRECTORY.
+
+# [credentials.stores.envs]
+# type = "env"
+# prefix = "WYRIT_"  # Optional. The credential github reads WYRIT_GITHUB.
 
 [servers]
 

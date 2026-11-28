@@ -15,7 +15,7 @@ import httpx
 from src.wyrit.capabilities import RunAuthorization
 from src.wyrit.capture import RunCapture
 from src.wyrit.configured_host import ConnectionTestError, configured_host
-from src.wyrit.credentials import CredentialError, Credentials, Reference, WritableCredentialStore, fingerprint
+from src.wyrit.credentials import CredentialError, Credentials, Reference, StoreConfig, WritableCredentialStore, fingerprint
 from src.wyrit.credentials import __main__ as cli
 from src.wyrit.credentials.desktop import Keychain, Libsecret, Wincred
 from src.wyrit.host_config import load_config
@@ -85,6 +85,11 @@ class CredentialTests(unittest.TestCase):
         ))
 
     def test_host_resolves_only_at_connection_and_filters_echoes(self):
+        self.assert_private_connection(load_config(self.path))
+        self.assertEqual(self.primary.reads, ["github"])
+        self.assertEqual(self.secondary.reads, ["service"])
+
+    def assert_private_connection(self, config, *, in_host_environment=False):
         requests = []
 
         def downstream(request):
@@ -105,7 +110,6 @@ class CredentialTests(unittest.TestCase):
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 
         client = httpx.AsyncClient
-        config = load_config(self.path)
         self.assertEqual(self.primary.reads, [])
         self.assertNotIn(FAKE_VALUE, repr(config))
         with patch.object(httpx, "AsyncClient", side_effect=lambda **kw: client(
@@ -115,16 +119,93 @@ class CredentialTests(unittest.TestCase):
                 self.assertEqual(set(host.ids), {"remote.listed", "remote.hidden"})
                 self.assertNotIn(FAKE_VALUE, json.dumps(host.catalog(None), default=str))
                 self.assert_guest_reply_and_ledger(host)
-        self.assertEqual(self.primary.reads, ["github"])
-        self.assertEqual(self.secondary.reads, ["service"])
         self.assertNotIn(FAKE_VALUE, "\n".join(captured.output))
-        self.assertFalse(any(FAKE_VALUE in value for value in os.environ.values()))
+        self.assertEqual(any(FAKE_VALUE in value for value in os.environ.values()), in_host_environment)
         self.assertNotIn(FAKE_VALUE, (self.directory / "runs.jsonl.health.jsonl").read_text())
         self.assertTrue(any(method == "tools/call" for method, _ in requests))
         for _, headers in requests:
             self.assertEqual(headers["Authorization"], "Bearer " + FAKE_VALUE)
             self.assertEqual(headers["X-Service-Key"], "another-value")
             self.assertEqual(headers["X-Legacy"], "legacy-value")
+
+    def write_server_store_config(self, kind, options=""):
+        self.path.write_text(CONFIG.replace('type = "keychain"', f'type = "{kind}"\n{options}'))
+
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "requires directory-relative file access")
+    def test_file_store_connects_through_projected_volume_links(self):
+        self.write_server_store_config("file", 'path = "mounted"')
+        config = load_config(self.path)
+        mounted = self.directory / "mounted"
+        payload = mounted / "..revision"
+        payload.mkdir(parents=True)
+        (payload / "github").write_text(FAKE_VALUE + "\n")
+        (mounted / "..data").symlink_to(payload.name)
+        (mounted / "github").symlink_to("..data/github")
+        self.assert_private_connection(config)
+        (payload / "github").write_text(FAKE_VALUE + "\n\n")
+        store = config.credentials.open()
+        self.assertEqual(store.get("github"), FAKE_VALUE + "\n")
+        self.assertEqual(StoreConfig("file").path, Path("/run/secrets"))
+
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "requires directory-relative file access")
+    def test_systemd_store_connects_using_current_credentials_directory(self):
+        self.write_server_store_config("systemd")
+        config = load_config(self.path)
+        with patch.dict(os.environ, CREDENTIALS_DIRECTORY=""):
+            with self.assertRaisesRegex(CredentialError, "github.*office.*CREDENTIALS_DIRECTORY"):
+                config.credentials.resolve(Reference("github"))
+        mounted = self.directory / "systemd"
+        mounted.mkdir()
+        (mounted / "github").write_text(FAKE_VALUE)
+        with patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(mounted)):
+            self.assert_private_connection(config)
+
+    def test_env_store_connects_using_current_environment(self):
+        self.write_server_store_config("env", 'prefix = "WYRIT_"')
+        config = load_config(self.path)
+        with patch.dict(os.environ, WYRIT_GITHUB=FAKE_VALUE):
+            self.assert_private_connection(config, in_host_environment=True)
+        with patch.dict(os.environ, GITHUB=FAKE_VALUE):
+            self.write_server_store_config("env")
+            store = load_config(self.path).credentials.open()
+            self.assertEqual(store.get("github"), FAKE_VALUE)
+        for action in ("set", "rm"):
+            self.assertIn("read-only", self.command(action, "github")[1])
+
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "requires directory-relative file access")
+    def test_file_store_refuses_missing_and_unsafe_credentials_by_name(self):
+        self.write_server_store_config("file", 'path = "mounted"')
+        config = load_config(self.path)
+        mounted = self.directory / "mounted"
+        mounted.mkdir()
+        credential = mounted / "github"
+        outside = self.directory / "outside"
+        outside.write_text(FAKE_VALUE)
+
+        def assert_closed(reason):
+            with patch("src.wyrit.configured_host._session") as session, configured_host(config) as host:
+                self.assertEqual(host.health["remote"].status, "down")
+                detail = host.health["remote"].reason
+                self.assertRegex(detail, "github.*office.*" + reason)
+                self.assertNotIn(FAKE_VALUE, detail)
+                self.assertEqual(host.ids, ())
+                session.assert_not_called()
+
+        assert_closed("missing")
+        credential.symlink_to("../outside")
+        assert_closed("symlink leaves the directory")
+        credential.unlink()
+        credential.write_text(FAKE_VALUE)
+        credential.chmod(0o620)
+        assert_closed("file is group- or world-writable")
+        credential.chmod(0o600)
+        mounted.chmod(0o702)
+        assert_closed("directory is group- or world-writable")
+        mounted.chmod(0o700)
+        credential.write_bytes(FAKE_VALUE.encode() + bytes([255]))
+        with self.assertRaisesRegex(CredentialError, "github.*office.*UTF-8") as failure:
+            config.credentials.resolve(Reference("github"))
+        self.assertNotIn(FAKE_VALUE, str(failure.exception))
 
     def assert_guest_reply_and_ledger(self, host):
         source = 'return await tools.call("remote.listed", {});'

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+import os
+from pathlib import Path
 import re
 import sys
 
@@ -63,9 +65,12 @@ class Reference:
 class StoreConfig:
     type: str
     cache_seconds: float = 300
+    path: Path = Path("/run/secrets")
+    prefix: str = ""
 
 
 DESKTOP_TYPES = ("keychain", "libsecret", "wincred")
+SERVER_TYPES = ("file", "systemd", "env")
 
 
 def _desktop(store_type):
@@ -89,21 +94,39 @@ class Credentials:
         return alias, config.type if config else None
 
     def open(self, store=None):
+        from .server import EnvStore, FileStore
+
         alias, kind = self.selection(store)
         if kind is None:
             platform = f" on {sys.platform}" if alias == "auto" else ""
             raise CredentialError(f"Credential store {alias!r} is unavailable{platform}")
-        return _desktop(kind)
+        if kind in DESKTOP_TYPES:
+            return _desktop(kind)
+        config = dict(self.stores)[alias]
+        if kind == "file":
+            return FileStore(config.path)
+        if kind == "systemd":
+            return FileStore(os.environ.get("CREDENTIALS_DIRECTORY"))
+        if kind == "env":
+            return EnvStore(config.prefix)
+        raise CredentialError(f"Credential store {alias!r} is unavailable")
 
     def resolve(self, reference):
-        alias, _ = self.selection(reference.store)
+        from .server import StoreRefusal
+
+        alias, kind = self.selection(reference.store)
         label = f"Credential {reference.name!r} in store {alias!r}"
         if alias == "auto":
             label += f" on {sys.platform}"
         try:
             store = self.open(reference.store)
-            available, _ = store.available()
-            value = store.get(reference.name) if available else None
+            if kind in SERVER_TYPES:
+                value = store.get(reference.name)
+            else:
+                available, _ = store.available()
+                value = store.get(reference.name) if available else None
+        except StoreRefusal as error:
+            raise CredentialError(f"{label}: {error}") from None
         except Exception:
             raise CredentialError(f"{label}: lookup failed") from None
         if not isinstance(value, str) or not value:

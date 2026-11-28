@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
-from .credentials import Credentials, DESKTOP_TYPES, Reference, StoreConfig, valid_name
+from .credentials import Credentials, DESKTOP_TYPES, SERVER_TYPES, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
@@ -102,7 +102,7 @@ def _require_https_for_headers(url, headers, location):
         raise ConfigError(f"{location}.headers: credential headers require HTTPS")
 
 
-def _credentials(table):
+def _credentials(table, config_directory):
     _keys(table, {"default", "stores"}, "credentials")
     stores = table.get("stores", {})
     if not isinstance(stores, dict):
@@ -112,14 +112,24 @@ def _credentials(table):
         location = f"credentials.stores.{name!r}"
         if name == "auto" or not valid_name(name):
             raise ConfigError("credentials.stores: invalid store name")
-        _keys(settings, {"type", "cache_seconds"}, location)
+        _keys(settings, {"type", "cache_seconds", "path", "prefix"}, location)
         kind = settings.get("type")
-        if kind not in DESKTOP_TYPES:
-            raise ConfigError(f"{location}.type: expected keychain, libsecret or wincred")
+        if kind not in DESKTOP_TYPES + SERVER_TYPES:
+            raise ConfigError(f"{location}.type: expected keychain, libsecret, wincred, file, systemd or env")
+        if "path" in settings and kind != "file":
+            raise ConfigError(f"{location}.path: only supported by file stores")
+        if "prefix" in settings and kind != "env":
+            raise ConfigError(f"{location}.prefix: only supported by env stores")
+        path = settings.get("path", "/run/secrets")
+        if not isinstance(path, str) or not path.strip() or "\0" in path:
+            raise ConfigError(f"{location}.path: expected a nonempty directory path")
+        prefix = settings.get("prefix", "")
+        if not isinstance(prefix, str) or (prefix and not _ENV_NAME.fullmatch(prefix)):
+            raise ConfigError(f"{location}.prefix: expected an environment variable prefix")
         seconds = settings.get("cache_seconds", 300)
         if type(seconds) not in (int, float) or not 0 <= seconds <= 2**53 - 1:
             raise ConfigError(f"{location}.cache_seconds: expected nonnegative seconds")
-        definitions.append((name, StoreConfig(kind, seconds)))
+        definitions.append((name, StoreConfig(kind, seconds, config_directory / path, prefix)))
     default = table.get("default", "auto")
     if default != "auto" and (not valid_name(default) or default not in stores):
         raise ConfigError("credentials.default: expected auto or a configured store name")
@@ -265,17 +275,17 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
     except ValueError:
         raise ConfigError("config: invalid TOML") from None
     _keys(data, {"servers", "limits", "ledger_path", "recipes_path", "credentials"}, "config")
-    credentials = _credentials(data.get("credentials", {}))
+    config_directory = Path(path).absolute().parent
+    credentials = _credentials(data.get("credentials", {}), config_directory)
     limits = _limits(data.get("limits", {}), "config.limits")
     path_value = data.get("ledger_path")
-    ledger_path = Path(path).absolute().parent / _ledger_path(path_value) if path_value is not None else None
+    ledger_path = config_directory / _ledger_path(path_value) if path_value is not None else None
     recipes_value = data.get("recipes_path")
     if recipes_value is not None and (
         not isinstance(recipes_value, str) or not recipes_value.strip() or "\0" in recipes_value
     ):
         raise ConfigError("config.recipes_path: expected a directory path")
-    recipes_path = (Path(path).absolute().parent / recipes_value
-                    if recipes_value is not None else None)
+    recipes_path = config_directory / recipes_value if recipes_value is not None else None
     tables = data.get("servers", {})
     if not isinstance(tables, dict):
         raise ConfigError("config.servers: expected a table")
