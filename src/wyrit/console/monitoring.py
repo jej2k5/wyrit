@@ -98,24 +98,34 @@ def _limit_hits(run):
     return [run["limit_hit"]] if run.get("limit_hit") is not None else []
 
 
+def active_health(history, host):
+    latest = {}
+    for row in history:
+        event = row["record"]
+        if event["host"] == host:
+            latest[event["server"]] = row
+    return {name: row for name, row in latest.items() if row["record"]["status"] != "removed"}
+
+
+def write_denied(action):
+    return action["outcome"] == "DENIED" and action.get("reason") == "WRITE_POLICY"
+
+
 def summarize(runs, history, host, now, window):
     selected = [row for row in runs if now - WINDOWS[window] < row["record"]["ended_at"] <= now]
     hour = [row for row in runs if now - 3600 < row["record"]["ended_at"] <= now]
     baseline = [row for row in runs if now - 86400 < row["record"]["ended_at"] <= now - 3600]
-    latest = {}
     servers = defaultdict(lambda: {"history": [], "reconnects": [], "drops": []})
     for row in history:
         event = row["record"]
         name = event["server"]
-        if event["host"] == host:
-            latest[name] = row
         if not now - WINDOWS[window] < event["at"] <= now:
             continue
         server = servers[name]
         server["history"].append(row)
         if event.get("reconnect") is True:
             server["reconnects"].append(row["ref"])
-    active = {name: row for name, row in latest.items() if row["record"]["status"] != "removed"}
+    active = active_health(history, host)
     connected = [row for row in active.values() if row["record"]["status"] == "connected"]
     attention = [{"label": f"{name} is down", "refs": [row["ref"]]}
                  for name, row in active.items() if row["record"]["status"] == "down"]
@@ -150,8 +160,7 @@ def summarize(runs, history, host, now, window):
             run, ref = row["record"], row["ref"]
             if run.get("outcome") == "FAILED":
                 failures.append(ref)
-            if any(action["outcome"] == "DENIED" and action.get("reason") == "WRITE_POLICY"
-                   for action in run["actions"]):
+            if any(write_denied(action) for action in run["actions"]):
                 writes.append(ref)
             for name in dict.fromkeys(hit["name"] for hit in _limit_hits(run)):
                 hits[name].append(ref)
@@ -182,7 +191,7 @@ def summarize(runs, history, host, now, window):
             if capability is not None:
                 capabilities[capability].append((ref, action))
             detail = {"ref": ref, "call": action.get("call_id", index), "capability": capability}
-            if action.get("reason") == "WRITE_POLICY" and action["outcome"] == "DENIED":
+            if write_denied(action):
                 denials.append(detail)
             if action.get("reason") == "CONNECTION_DROP" and action["outcome"] == "UNKNOWN":
                 if action.get("server") is not None:

@@ -1,6 +1,7 @@
 """Exercise console HTTP handling in memory and discovery with a local stdio peer."""
 
 from contextlib import redirect_stderr
+from datetime import datetime
 from http.client import HTTPResponse
 from io import BytesIO, StringIO
 import json
@@ -15,11 +16,12 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore
+from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.__main__ import ConsoleServer
 from src.wyrit.host_config import load_config
 from src.wyrit.ledger import append_record, open_ledger
+from src.wyrit.recipes import Recipes
 
 from test_live_sessions import FIXTURE
 
@@ -73,17 +75,160 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.change("reload")[0], 200)
 
     def test_pages_and_font(self):
-        for path, page in (("/", "servers"), ("/servers", "servers"),
-                           ("/capabilities", "capabilities"), ("/policy", "policy"),
-                           ("/monitor", "monitor")):
+        pages = (("/", "overview"), ("/servers", "servers"), ("/credentials", "credentials"),
+                 ("/mcpxy", "mcpxy"), ("/capabilities", "capabilities"), ("/policy", "policy"),
+                 ("/recipes", "recipes"), ("/runs", "monitor"), ("/monitor", "monitor"))
+        for path, page in pages:
             status, content, csp = self.request(path)
             self.assertEqual(status, 200)
             self.assertIn(f'<body data-page="{page}">'.encode(), content)
             self.assertIn(self.server.change_token.encode(), content)
             nonce = re.search(r"script-src 'nonce-([^']+)'", csp)[1]
             self.assertEqual(content.count(f'nonce="{nonce}"'.encode()), 2)
+        rail = re.search(rb'<nav aria-label="Console">(.*?)</nav>', self.request("/")[1], re.S)[1]
+        self.assertEqual(re.findall(rb'href="([^"]+)"', rail),
+                         [b"/", b"/servers", b"/credentials", b"/mcpxy",
+                          b"/capabilities", b"/recipes", b"/runs"])
         self.assertTrue(self.request("/assets/jetbrains-mono-latin.woff2")[1].startswith(b"wOF2"))
         self.assertEqual(self.request("/missing")[0], 404)
+
+    def test_overview_projects_shared_ledgers_and_recipe_store(self):
+        self.path.write_text(
+            'recipes_path = "recipes"\nledger_path = "runs.jsonl"\n'
+            '[servers.up]\nnamespace = "up"\nexpose = "all"\ntransport = "http"\nurl = "https://up.invalid/mcp"\n'
+            '[servers.offline]\nnamespace = "offline"\nexpose = "all"\ntransport = "stdio"\ncommand = "offline-peer"\n'
+            '[servers.disabled]\nnamespace = "disabled"\nexpose = "all"\ntransport = "stdio"\ncommand = "unused-peer"\nenabled = false\n',
+            encoding="utf-8",
+        )
+        # The projection reads config from disk. Populate host records without launching peers.
+        ledger_path = self.directory / "runs.jsonl"
+        review_dir = self.directory / "recipes"
+        review_dir.mkdir(exist_ok=True)
+        recipe_store = Recipes(review_dir)
+        recipe_store.propose("review-me", "Review this script", {"type": "object"},
+                             "return args;", {}, set())
+        now = datetime(2025, 1, 15, 12).timestamp()
+        with open_ledger(sidecar(ledger_path, ".health.jsonl")) as ledger:
+            for name, status, tools, host in (
+                ("up", "connected", 4, self.host.monitor_id),
+                ("offline", "connected", 2, self.host.monitor_id),
+                ("offline", "down", 0, self.host.monitor_id),
+                ("offline", "connected", 2, "another-host"),
+                ("removed", "removed", 0, self.host.monitor_id),
+            ):
+                append_record(ledger, {"server": name, "host": host, "status": status,
+                                       "capabilities": tools, "at": now - 60})
+        denied = {"outcome": "DENIED", "reason": "WRITE_POLICY", "capability": "up.write"}
+        with open_ledger(ledger_path) as ledger:
+            for offset, result, actions in (
+                (60, "SUCCESS", [denied, denied, {"outcome": "UNKNOWN", "capability": "up.read"}]),
+                (90, "FAILED", []),
+                (3600, "FAILED", []),
+                (43200, "SUCCESS", []),
+                (43201, "SUCCESS", [denied]),
+                (50000, "SUCCESS", []),
+                (-10, "FAILED", []),
+            ):
+                ended = now - offset
+                append_record(ledger, {"outcome": result, "started_at": ended - 2,
+                                       "ended_at": ended, "actions": actions})
+        with (patch.object(self.host, "_ledger_path", ledger_path),
+              patch.object(self.host, "_recipes", recipe_store),
+              patch("src.wyrit.console.__main__.time.time", return_value=now)):
+            status, response, _ = self.request("/api/overview")
+        self.assertEqual(status, 200, response)
+        data = json.loads(response)
+        self.assertEqual(data["headlines"], {
+            "connected": 1, "total": 3, "runs": 4, "success_rate": .5,
+            "writes_denied": 2, "recipes_waiting": 1,
+        })
+        self.assertEqual(data["attention"], [
+            {"kind": "server", "name": "offline", "refs": ["h3"]},
+            {"kind": "recipe", "name": "review-me", "state": "pending"},
+            {"kind": "writes", "refs": ["r1"]},
+            {"kind": "failure", "refs": ["r2"]},
+            {"kind": "unknown", "refs": ["r1"]},
+        ])
+        self.assertEqual({row["name"]: (row["health"], row["tools"], row["target"]) for row in data["servers"]}, {
+            "up": ("connected", 4, "https://up.invalid/mcp"),
+            "offline": ("down", 0, "offline-peer"),
+            "disabled": ("disabled", 0, "unused-peer"),
+        })
+        self.assertEqual([run["ended_at"] for run in data["last_runs"]],
+                         [now - offset for offset in (60, 90, 3600, 43200, 43201)])
+        self.assertEqual(data["last_runs"][0]["capabilities"], ["up.write", "up.write", "up.read"])
+        self.assertEqual(data["last_runs"][0]["duration"], 2)
+
+    def test_overview_empty_data(self):
+        with patch.object(self.host, "_ledger_path", self.directory / "empty-runs.jsonl"):
+            status, response, _ = self.request("/api/overview")
+        self.assertEqual(status, 200)
+        data = json.loads(response)
+        self.assertEqual(data["headlines"], {
+            "connected": 0, "total": 0, "runs": 0, "success_rate": None,
+            "writes_denied": 0, "recipes_waiting": 0,
+        })
+        for key in ("attention", "servers", "last_runs"):
+            self.assertEqual(data[key], [])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
+    def test_overview_renders_empty_state_and_machine_text(self):
+        asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+class Element {
+  children = [];
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+}
+const panels = new Map();
+const document = {
+  createElement: () => new Element(),
+  getElementById(id) {
+    if (!panels.has(id)) panels.set(id, new Element());
+    return panels.get(id);
+  },
+};
+const code = fs.readFileSync(process.argv[2], "utf8");
+const context = vm.createContext({document, health: status => status, outcome: value => value,
+  timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: "",
+  table: (headers, rows, empty) => rows.length ? rows : empty});
+const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
+const render = code.slice(code.indexOf("function setNavCount("), code.indexOf("let overviewSnapshot"));
+vm.runInContext(node + render, context);
+const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, recipes_waiting: 0};
+const data = {headlines, attention: [], servers: [], last_runs: []};
+context.renderOverview(data);
+assert.equal(panels.get("headlines").children.length, 4);
+assert.equal(panels.get("needs-you").children[0].textContent, "Nothing needs your attention.");
+assert.equal(panels.get("overview-servers").children[0], "No downstream servers configured.");
+assert.equal(panels.get("overview-runs").children[0], "No recorded runs.");
+
+data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
+data.last_runs.push({ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
+data.attention.push({kind: "server", name: "Peer", refs: ["h1"]});
+context.renderOverview(data);
+const [[name, target]] = panels.get("overview-servers").children[0];
+assert.equal(name, "Peer");
+assert.equal(target.textContent, "HTTP");
+assert.equal(target.className, undefined);
+assert.equal(target.children[0].className, "mono");
+const [[, , sequence]] = panels.get("overview-runs").children[0];
+assert.equal(sequence.textContent, "peer.read");
+assert.equal(sequence.className, "mono");
+const [sentence, evidence, action] = panels.get("needs-you").children[0].children[0].children;
+assert.equal(sentence.textContent, "Peer is down.");
+assert.equal(sentence.className, undefined);
+assert.equal(evidence[0], "h1");
+assert.equal(action.href, "/servers");
+"""
+        result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        css = asset.with_suffix(".css").read_text()
+        self.assertRegex(css, r"body\s*\{[^}]*font:[^}]*system-ui")
+        self.assertIn(".mono, pre, code { font-family: var(--mono); }", css)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for recipe approval")
     def test_recipe_review_mutations_and_ledger_stats(self):
@@ -350,7 +495,7 @@ const recipes = [
   {name: "pending-two", state: "pending", stats},
 ];
 const context = vm.createContext({document, titles: {recipes: "Recipes"},
-  request: async () => ({recipes}), table: () => new Element()});
+  request: async () => ({recipes}), table: () => new Element(), capabilityName: value => value});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
 const render = code.slice(code.indexOf("async function renderRecipes("),
@@ -405,6 +550,8 @@ assert.equal(summary.tag, "summary");
 const [fields] = summary.children;
 assert.equal(fields.children[2].textContent, "sample_tool");
 assert.equal(fields.children[4].textContent, "abcdef01");
+assert.equal(fields.children[4].className, "mono");
+assert.equal(fields.children[1].children[1].className, undefined);
 assert.equal(fields.children[5].textContent, "  const a = 1;");
 assert.equal(fields.children[1].children[1].textContent, "SUCCESS");
 """

@@ -2,8 +2,9 @@
 
 const page = document.body.dataset.page;
 const recipeLabel = "recipe";
-const titles = {servers: "Servers", capabilities: "Capabilities", policy: "Policy and limits",
-  monitor: "Monitoring", recipes: recipeLabel[0].toUpperCase() + recipeLabel.slice(1) + "s"};
+const titles = {overview: "Overview", servers: "Servers", credentials: "Credentials", mcpxy: "MCPxy",
+  capabilities: "Capabilities and policy", policy: "Capabilities and policy",
+  monitor: "Runs", recipes: recipeLabel[0].toUpperCase() + recipeLabel.slice(1) + "s"};
 const token = document.querySelector('meta[name="wyrit-token"]').content;
 const editor = document.getElementById("editor");
 const theme = document.getElementById("theme");
@@ -42,6 +43,7 @@ function table(headers, rows, empty) {
     for (const item of row) {
       const cell = tr.insertCell();
       if (item instanceof Node) cell.append(item);
+      else if (typeof item === "number") cell.append(node("span", item, "mono"));
       else cell.textContent = item;
     }
   }
@@ -67,6 +69,8 @@ async function request(path, payload) {
 }
 
 async function refresh() {
+  if (page === "overview") return refreshOverview();
+  if (page === "credentials" || page === "mcpxy") return;
   if (page === "recipes") return renderRecipes();
   if (page === "monitor") {
     await refreshMonitoring(true);
@@ -74,10 +78,13 @@ async function refresh() {
     return;
   }
   state = await request("/api/state");
+  setNavCount("server-count", state.servers.length);
   renderHealth();
   if (page === "servers") renderServers();
-  if (page === "capabilities") renderCatalog();
-  if (page === "policy") renderPolicy();
+  else {
+    renderCatalog();
+    renderPolicy();
+  }
 }
 
 async function change(payload, target = "message") {
@@ -132,7 +139,7 @@ function renderServers() {
       const reference = server.settings.headers[name];
       connection.append(node("div", name + " · " + reference.env + " · " + (present ? "Set" : "Missing")));
     }
-    const tools = node("div", server.tools.map(tool => tool.name).join(", ") || "—");
+    const tools = node("div", server.tools.map(tool => tool.name).join(", ") || "—", "mono");
     const actions = node("div", undefined, "actions");
     const enabled = server.settings.enabled !== false;
     actions.append(
@@ -273,7 +280,8 @@ function renderCatalog() {
     for (const tool of server.tools) {
       if (![server.name, tool.name, tool.id, tool.description, tool.classification]
         .join(" ").toLowerCase().includes(query)) continue;
-      const descriptor = node("div", tool.id || server.name + " / " + tool.name);
+      const descriptor = node("div");
+      descriptor.append(node("span", tool.id || server.name + " / " + tool.name, "mono"));
       if (tool.id) {
         const details = node("details");
         details.append(node("summary", "Schema"),
@@ -316,7 +324,7 @@ function renderPolicy() {
       const selected = server.settings.expose === "all" || server.settings.expose.includes(tool.name);
       if (!selected) continue;
       const override = server.settings.capabilities?.[tool.name]?.deny_writes;
-      rows.push([server.name, tool.name, policySelect(server.name + " " + tool.name + " writes",
+      rows.push([server.name, capabilityName(tool.name), policySelect(server.name + " " + tool.name + " writes",
         [["inherit", "Inherit · " + (denied ? "deny" : "allow")], ...options],
         override === undefined ? "inherit" : override ? "deny" : "allow",
         {name: server.name, tool: tool.name})]);
@@ -346,7 +354,8 @@ function limitBlock(title, name, effective, overrides) {
     input.placeholder = "Inherit";
     input.setAttribute("aria-label", title + " " + key + " override");
     fields[key] = input;
-    return [key, String(limit.value), limit.source, input];
+    input.classList.add("mono");
+    return [node("code", key, "mono"), node("span", limit.value, "mono"), limit.source, input];
   });
   const actions = node("div", undefined, "actions");
   actions.append(node("button", "Save limits", "primary"));
@@ -385,7 +394,7 @@ function monitorUrl(path, query) {
 }
 
 function sourceLink(ref) {
-  const link = node("a", ref);
+  const link = node("a", ref, "mono");
   link.href = monitorUrl("source", {ref});
   link.target = "_blank";
   link.rel = "noopener";
@@ -415,7 +424,7 @@ function timeLabel(seconds) {
 
 function capabilityName(name) {
   if (name == null) return "—";
-  const label = node("span", undefined, "capability-name");
+  const label = node("span", undefined, "capability-name mono");
   name.split(/(?<=[._])/u).forEach((part, index) => {
     if (index) label.append(node("wbr"));
     label.append(document.createTextNode(part));
@@ -476,11 +485,11 @@ function runCard(row, preview) {
   const fields = node("span", undefined, "run-fields");
   const sequence = run.actions.map(action => action.capability?.split(".").at(-1) ?? "—");
   const shortNames = sequence.join(" → ");
-  const calls = node("span", shortNames || "No calls", "run-sequence");
+  const calls = node("span", shortNames || "No calls", shortNames ? "run-sequence mono" : "run-sequence");
   calls.title = shortNames;
   const firstLine = node("code", undefined, "source-preview");
   fields.append(node("time", timeLabel(run.ended_at)), outcome(run.outcome), calls,
-    node("span", elapsed(run.ended_at - run.started_at)), node("span", run.run_id.slice(0, 8)), firstLine);
+    node("span", elapsed(run.ended_at - run.started_at), "mono"), node("span", run.run_id.slice(0, 8), "mono"), firstLine);
   summary.append(fields);
   const source = node("pre", undefined, "run-source");
   const save = node("div");
@@ -614,7 +623,8 @@ function renderMonitoring(data, requestedPaused, force) {
   document.getElementById("capability-stats").replaceChildren(table(
     ["Capability", "Calls", ...Object.keys(marks), "p50", "p95", "Sources"],
     data.capabilities.map(stats => [capabilityName(stats.capability), stats.calls, ...Object.keys(marks)
-      .map(key => rate(stats.rates[key])), elapsed(stats.p50), elapsed(stats.p95), sources(stats.refs)]),
+      .map(key => node("span", rate(stats.rates[key]), "mono")),
+      node("span", elapsed(stats.p50), "mono"), node("span", elapsed(stats.p95), "mono"), sources(stats.refs)]),
     "No named calls in this window."
   ));
   document.getElementById("server-history").replaceChildren(table(
@@ -626,20 +636,22 @@ function renderMonitoring(data, requestedPaused, force) {
         if (!history.open || history.childElementCount > 1) return;
         history.append(table(["Time", "Status", "Host", "Reason", "Source"],
           [...server.history].reverse().map(row => [timeLabel(row.record.at),
-            row.record.status, row.record.host, row.record.reason ?? "—", sourceLink(row.ref)]), ""));
+            row.record.status, node("span", row.record.host, "mono"), row.record.reason ?? "—", sourceLink(row.ref)]), ""));
       });
-      const reconnects = node("div", String(server.reconnects.length));
+      const reconnects = node("div");
+      reconnects.append(node("span", server.reconnects.length, "mono"));
       if (server.reconnects.length) reconnects.append(sources(server.reconnects));
-      const drops = node("div", String(server.drops.length));
+      const drops = node("div");
+      drops.append(node("span", server.drops.length, "mono"));
       if (server.drops.length) drops.append(sources([...new Set(server.drops.map(drop => drop.ref))]));
       return [name, history, reconnects, drops];
     }), "No recorded server history."
   ));
   const limits = data.limits.map(limit => [
-    "Limit hit", limit.name, limit.namespace ?? "Global", limit.value ?? "—", sourceLink(limit.ref),
+    "Limit hit", node("code", limit.name, "mono"), limit.namespace ?? "Global", limit.value ?? "—", sourceLink(limit.ref),
   ]);
   const denials = data.denials.map(denial => [
-    "Write denied", capabilityName(denial.capability), "Call " + denial.call, "—", sourceLink(denial.ref),
+    "Write denied", capabilityName(denial.capability), node("span", "Call " + denial.call, "mono"), "—", sourceLink(denial.ref),
   ]);
   document.getElementById("policy-history").replaceChildren(table(
     ["Event", "Limit or capability", "Scope", "Limit value", "Source"],
@@ -718,6 +730,82 @@ async function renderCaptureSettings() {
   ));
 }
 
+function setNavCount(id, count) {
+  const badge = document.getElementById(id);
+  badge.textContent = count;
+  badge.hidden = false;
+}
+
+function renderOverview(data) {
+  monitorEpoch = data.epoch;
+  const values = data.headlines;
+  setNavCount("attention-count", data.attention.length);
+  setNavCount("server-count", values.total);
+  const metrics = [
+    ["Servers connected", values.connected + " of " + values.total],
+    ["Runs today", values.runs, values.success_rate == null ? "No completed runs today" :
+      (values.success_rate * 100).toFixed(1) + "% succeeded"],
+    ["Writes denied today", values.writes_denied],
+    ["Recipes waiting for review", values.recipes_waiting],
+  ];
+  document.getElementById("headlines").replaceChildren(...metrics.map(([label, value, detail]) => {
+    const card = node("div");
+    card.append(node("dt", label), node("dd", value, "metric-value"));
+    if (detail) card.append(node("dd", detail, "muted"));
+    return card;
+  }));
+
+  const list = node("ul", undefined, "needs-list");
+  for (const item of data.attention) {
+    const count = item.refs?.length;
+    const runs = count === 1 ? "run" : "runs";
+    const [sentence, action, href] = {
+      server: [item.name + " is down.", "Manage servers", "/servers"],
+      recipe: [item.name + " is waiting for review.", "Review recipes", "/recipes"],
+      writes: [values.writes_denied + (values.writes_denied === 1 ?
+        " write was denied today." : " writes were denied today."), "Review write policy", "/policy#policy"],
+      failure: [count + " " + runs + " had failures in the last hour.", "Inspect runs", "/runs#run-feed"],
+      unknown: [count + " " + runs + " had UNKNOWN outcomes in the last hour.", "Inspect runs", "/runs#run-feed"],
+    }[item.kind];
+    const link = node("a", action);
+    link.href = href;
+    const row = node("li");
+    row.append(node("p", sentence),
+      item.refs ? sources(item.refs, "Evidence") : node("span", "Recipe status: " + item.state, "muted"),
+      link);
+    list.append(row);
+  }
+  document.getElementById("needs-you").replaceChildren(data.attention.length ? list :
+    node("p", "Nothing needs your attention.", "muted"));
+  document.getElementById("overview-servers").replaceChildren(table(
+    ["Server", "Transport and target", "Health", "Tools"],
+    data.servers.map(server => {
+      const target = node("div", server.transport === "http" ? "HTTP" : "Stdio");
+      target.append(node("div", server.target, "mono"));
+      return [server.name, target, health(server.health), server.tools];
+    }), "No downstream servers configured."
+  ));
+  document.getElementById("overview-runs").replaceChildren(table(
+    ["Time", "Outcome", "Capability sequence", "Duration"],
+    data.last_runs.map(run => [
+      node("time", timeLabel(run.ended_at), "mono"), outcome(run.outcome),
+      run.capabilities.length ? node("span", run.capabilities.map(id => id ?? "—").join(" → "), "mono") : "No calls",
+      node("span", elapsed(run.duration), "mono"),
+    ]), "No recorded runs."
+  ));
+}
+
+let overviewSnapshot;
+async function refreshOverview() {
+  const data = await request("/api/overview");
+  const snapshot = JSON.stringify(data);
+  message("");
+  if (snapshot === overviewSnapshot || document.querySelector("#needs-you details[open]") ||
+      document.activeElement.closest("#overview")) return;
+  renderOverview(data);
+  overviewSnapshot = snapshot;
+}
+
 async function renderRecipes() {
   const {recipes} = await request("/api/recipes");
   const panel = document.getElementById("recipes");
@@ -757,7 +845,7 @@ async function renderRecipes() {
       detail.append(node("h3", "Argument schema"), node("pre", JSON.stringify(recipe.input_schema, null, 2)));
       detail.append(node("h3", "Capabilities"), table(["Capability", "Recorded class", "Current class"],
         Object.entries(recipe.capabilities).map(([id, record]) =>
-          [id, record.class, recipe.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
+          [capabilityName(id), record.class, recipe.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
       if (recipe.diff) detail.append(node("h3", "Changes since approval"), node("pre", recipe.diff, "run-source"));
       if (runs) {
         detail.append(node("p", "p50 " + p50_duration.toFixed(3) + " s · p95 " + p95_duration.toFixed(3) + " s"));
@@ -801,7 +889,15 @@ document.querySelector('[data-target="recipes"]').textContent = titles.recipes;
 document.getElementById("title").textContent = titles[page];
 document.title = titles[page] + " · Wyrit";
 document.getElementById(page).hidden = false;
-document.querySelector('[data-target="' + page + '"]').setAttribute("aria-current", "page");
+const configPage = ["servers", "capabilities", "policy"].includes(page);
+if (page === "capabilities" || page === "policy") {
+  document.getElementById("capabilities").hidden = false;
+  document.getElementById("policy").hidden = false;
+}
+document.getElementById("health").hidden = !(configPage || page === "recipes" || page === "monitor");
+document.getElementById("reload").hidden = !configPage;
+document.querySelector('[data-target="' + (page === "policy" ? "capabilities" : page) + '"]')
+  .setAttribute("aria-current", "page");
 theme.value = localStorage.getItem("wyrit-theme") || "system";
 document.documentElement.dataset.theme = theme.value;
 theme.addEventListener("change", () => {
@@ -829,7 +925,11 @@ document.getElementById("pause-feed").addEventListener("click", event => {
 refresh().catch(error => message(error.message));
 setInterval(async () => {
   if (page === "monitor") return refreshMonitoring();
-  if (page === "recipes") return;
+  if (page === "overview") {
+    if (!document.hidden) await refreshOverview().catch(() => {});
+    return;
+  }
+  if (!configPage) return;
   if (busy || !editor.hidden || document.hidden || document.activeElement.closest("table")) return;
   try {
     const next = await request("/api/state");

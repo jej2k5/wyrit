@@ -11,6 +11,7 @@ import json
 import logging
 from pathlib import Path
 import secrets
+import time
 from sqlite3 import Error as StorageError
 from urllib.parse import parse_qs
 
@@ -21,10 +22,12 @@ from ..ledger import read_ledger
 from ..mcp_adapter import _contains_secret
 from .configuration import Configuration
 from .monitoring import Monitoring, WINDOWS
+from .overview import overview
 
 
-PAGES = {"/": "servers", "/servers": "servers", "/capabilities": "capabilities",
-         "/policy": "policy", "/monitor": "monitor", "/recipes": "recipes"}
+PAGES = {"/": "overview", "/overview": "overview", "/servers": "servers",
+         "/credentials": "credentials", "/mcpxy": "mcpxy", "/capabilities": "capabilities",
+         "/policy": "policy", "/runs": "monitor", "/monitor": "monitor", "/recipes": "recipes"}
 ASSETS = files(__package__).joinpath("assets")
 FONT = "/assets/jetbrains-mono-latin.woff2"
 MAX_BODY = 256 * 1024
@@ -123,6 +126,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.reply(200, html.encode(), "text/html; charset=utf-8", nonce)
         elif self.path == FONT:
             self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
+        elif self.path == "/api/overview":
+            self.run_configuration(self.overview_state)
         elif self.path == "/api/recipes":
             self.run_configuration(self.recipe_state)
         elif self.path == "/api/state":
@@ -132,7 +137,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             if path in {"/api/monitor", "/api/source", "/api/captures"}:
                 self.run_configuration(lambda: self.monitor_request(path, parse_qs(query, max_num_fields=8)))
             else:
-                self.reply(404, {"error": "Open Servers, Capabilities, Policy and limits or Monitoring."})
+                self.reply(404, {"error": "Open the console Overview."})
+
+    def overview_state(self):
+        configuration = self.server.configuration
+        config = load_config(configuration.path)
+        configuration.secrets.update(config.secrets)
+        return overview(self.server.monitoring(), configuration.host, config, now=time.time())
 
     def recipe_state(self):
         host = self.server.configuration.host
@@ -205,7 +216,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 or not ref[1:].isascii() or not ref[1:].isdigit()):
             raise ConfigError("Choose a recorded source.")
         if epoch != monitor.epoch:
-            raise ConfigError("Refresh Monitoring to restore source links.")
+            raise ConfigError("Refresh the console page to restore source links.")
         record = monitor.source(ref)
         if record is None:
             raise ConfigError("Choose a recorded source.")

@@ -10,24 +10,41 @@
 <body data-page="@PAGE@">
 <aside>
   <div class="brand">Wyrit</div>
-  <nav aria-label="Configuration">
-    <div class="section-label">Configuration</div>
-    <a href="/servers" data-target="servers">Servers</a>
-    <a href="/capabilities" data-target="capabilities">Capabilities</a>
-    <a href="/policy" data-target="policy">Policy and limits</a>
+  <nav aria-label="Console">
+    <a href="/" data-target="overview">Overview <span id="attention-count" class="nav-count mono" hidden></span></a>
+    <div class="section-label">Connect</div>
+    <a href="/servers" data-target="servers">Servers <span id="server-count" class="nav-count mono" hidden></span></a>
+    <a href="/credentials" data-target="credentials">Credentials</a>
+    <a href="/mcpxy" data-target="mcpxy">MCPxy</a>
+    <div class="section-label">Control</div>
+    <a href="/capabilities" data-target="capabilities">Capabilities and policy</a>
     <a href="/recipes" data-target="recipes"></a>
-  </nav>
-  <nav aria-label="Monitoring">
-    <a href="/monitor" data-target="monitor">Monitoring</a>
+    <div class="section-label">Watch</div>
+    <a href="/runs" data-target="monitor">Runs</a>
   </nav>
   <label class="theme">Theme
     <select id="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select>
   </label>
 </aside>
 <main>
-  <header><h1 id="title">Wyrit configuration</h1><button id="reload" type="button">Reload file</button></header>
-  <div id="health" class="health" aria-label="Server health"></div>
+  <header><h1 id="title">Overview</h1><button id="reload" type="button" hidden>Reload file</button></header>
+  <div id="health" class="health" hidden aria-label="Server health"></div>
   <p id="message" role="status" aria-live="polite" hidden></p>
+  <section id="overview" hidden>
+    <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
+    <h2>Needs you</h2>
+    <div id="needs-you"></div>
+    <h2>Servers</h2>
+    <div id="overview-servers"></div>
+    <h2>Last five runs</h2>
+    <div id="overview-runs"></div>
+  </section>
+  <section id="credentials" hidden>
+    <p>This page will show credential references and their availability for downstream servers.</p>
+  </section>
+  <section id="mcpxy" hidden>
+    <p>This page will show MCPxy proxy configuration and connection status.</p>
+  </section>
   <section id="recipes" hidden></section>
   <section id="servers" hidden>
     <div class="toolbar"><h2>Downstream servers</h2><button class="primary" id="add" type="button">Add server</button></div>
@@ -38,15 +55,15 @@
         <label>Name<input name="name" required></label>
         <label>Namespace<input name="namespace" required></label>
         <label>Transport<select name="transport"><option value="http">HTTP</option><option value="stdio">Stdio</option></select></label>
-        <label class="http">Endpoint URL<input name="url" type="url"></label>
-        <label class="stdio" hidden>Executable<input name="command"></label>
-        <label class="stdio" hidden>Arguments (JSON list)<textarea name="args" rows="2"></textarea></label>
+        <label class="http">Endpoint URL<input class="mono" name="url" type="url"></label>
+        <label class="stdio" hidden>Executable<input class="mono" name="command"></label>
+        <label class="stdio" hidden>Arguments (JSON list)<textarea class="mono" name="args" rows="2"></textarea></label>
         <fieldset class="http wide">
           <legend>Header references</legend>
           <div id="header-rows"></div>
           <button id="add-header" type="button">Add header</button>
         </fieldset>
-        <label class="wide">Exposure ("all" or a JSON list of tool names)<input name="expose" required></label>
+        <label class="wide">Exposure ("all" or a JSON list of tool names)<input class="mono" name="expose" required></label>
         <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
       </div>
       <div class="actions">
