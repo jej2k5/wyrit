@@ -20,8 +20,9 @@ from ..configured_host import configured_host
 from ..host_config import ConfigError, load_config
 from ..ledger import read_ledger
 from ..mcp_adapter import _contains_secret
+from ..recipes import REVIEW_STATES
 from .configuration import Configuration
-from .monitoring import Monitoring, WINDOWS
+from .monitoring import Monitoring, WINDOWS, active_health, matching_runs
 from .overview import overview
 
 
@@ -117,12 +118,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
-        if self.path in PAGES:
+        page_path = self.path.partition("?")[0]
+        if page_path in PAGES:
             nonce = secrets.token_urlsafe(24)
             def asset(name):
                 return ASSETS.joinpath(name).read_text(encoding="utf-8")
 
-            html = (asset("index.html").replace("@PAGE@", PAGES[self.path])
+            html = (asset("index.html").replace("@PAGE@", PAGES[page_path])
                     .replace("@NONCE@", nonce).replace("@TOKEN@", self.server.change_token)
                     .replace("@STYLE@", asset("console.css")).replace("@SCRIPT@", asset("console.js")))
             self.reply(200, html.encode(), "text/html; charset=utf-8", nonce)
@@ -141,7 +143,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         else:
             path, _, query = self.path.partition("?")
             if path in {"/api/monitor", "/api/source", "/api/captures"}:
-                self.run_configuration(lambda: self.monitor_request(path, parse_qs(query, max_num_fields=8)))
+                self.run_configuration(lambda: self.monitor_request(path, parse_qs(query, max_num_fields=15)))
             else:
                 self.reply(404, {"error": "Open the console Overview."})
 
@@ -207,14 +209,52 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         epoch, = query.get("epoch", [""])
         if window not in WINDOWS or not 0 <= int(cursor):
             raise ConfigError("Choose an hour, day or week window.")
-        snapshot = monitor.snapshot(host.monitor_id, window, int(cursor), epoch,
-                                    paused=query.get("paused") == ["1"])
+        filters = {}
+        for key in ("outcome", "server", "capability", "recipe", "q", "period"):
+            value, = query.get(key, [""])
+            if value:
+                filters[key] = value
+        if filters.get("period") not in (None, "today", "hour"):
+            raise ConfigError("Choose today or the last hour for the run period.")
+        scope, = query.get("scope", [""])
+        if filters.get("server") or scope == "connected":
+            config = load_config(self.server.configuration.path, resolve_environment=False)
+            history = monitor.health.poll()
+            names = defaultdict(set)
+            for server in config.servers:
+                names[server.namespace].add(server.name)
+            for row in history:
+                event = row["record"]
+                if event.get("namespace"):
+                    names[event["namespace"]].add(event["server"])
+            # Older successful calls usually carry only a capability ID.
+            filters["server_names"] = {key: next(iter(values)) for key, values in names.items()
+                                       if len(values) == 1}
+            if scope == "connected":
+                active = active_health(history, host.monitor_id)
+                filters["servers"] = {server.name for server in config.servers if server.enabled
+                                      and active.get(server.name, {}).get("record", {}).get("status") == "connected"}
+        if scope == "review":
+            filters["recipes"] = {recipe["name"] for recipe in host.recipes() if recipe["state"] in REVIEW_STATES}
+        elif scope not in ("", "connected"):
+            raise ConfigError("Choose a group from the Runs page.")
+        scope_key = (sorted(filters.get("servers", filters.get("recipes", []))),
+                     sorted(filters.get("server_names", {}).items()))
+        scope_revision = sha256(repr(scope_key).encode()).hexdigest()
+        paused = query.get("paused") == ["1"]
+        feed_reset = bool((scope or filters.get("server")) and epoch == monitor.epoch
+                          and not paused and query.get("scope_revision", [scope_revision]) != [scope_revision])
+        now = time.time()
+        snapshot = monitor.snapshot(host.monitor_id, window, int(cursor), "" if feed_reset else epoch,
+                                    paused=paused, filters=filters, now=now)
+        snapshot.update(feed_reset=feed_reset, scope_revision=scope_revision)
         policies = sorted(store.source_policies().items())
         payload_policies = sorted(store.policies().items())
         revision = sha256(repr((policies, payload_policies)).encode()).hexdigest()
         start, = query.get("start", ["0"])
-        if epoch == monitor.epoch and query.get("source_revision") != [revision]:
+        if not feed_reset and epoch == monitor.epoch and query.get("source_revision") != [revision]:
             rows = monitor.runs.rows[int(start):] if 0 <= int(start) <= snapshot["cursor"] else []
+            rows = list(matching_runs(rows, filters, now))
         else:
             rows = snapshot["feed"]
         previews = store.sources([row["record"]["run_id"] for row in rows], preview=True)
@@ -337,7 +377,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError, AttributeError, KeyError, OverflowError, RecursionError):
                 self.reply(400, {"error": "Check the configuration fields and try again."})
             except (OSError, RuntimeError, StorageError):
-                self.reply(500, {"error": "Check that the config file and its directory are accessible, then reload."})
+                self.reply(500, {"error": "The console could not read or update its files. Check file access and try again."})
             else:
                 self.reply(200, result)
 

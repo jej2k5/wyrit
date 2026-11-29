@@ -12,6 +12,7 @@ let state = {servers: [], limits: {}, overrides: {}};
 let previous = null;
 let edited = {};
 let editorRevision;
+let editorTrigger;
 let busy = false;
 
 function node(tag, text, className) {
@@ -62,9 +63,14 @@ async function request(path, payload) {
     headers: {"Content-Type": "application/json", "X-Wyrit-Token": token},
     body: JSON.stringify(payload),
   } : {};
-  const response = await fetch(path, options);
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  let response, result;
+  try {
+    response = await fetch(path, options);
+    result = await response.json();
+  } catch {
+    throw new Error("Could not reach the console. Try again.");
+  }
+  if (!response.ok) throw new Error(result.error || "The console could not finish the request.");
   return result;
 }
 
@@ -204,6 +210,7 @@ async function renderMCPxy() {
   const report = document.getElementById("mcpxy-report");
   const latest = data.latest;
   report.replaceChildren();
+  if (!latest) report.append(node("p", "No live checks recorded.", "muted"));
   if (data.pairing && !data.passed) {
     report.append(node("p", "MCPxy pairing has not been checked live."));
   }
@@ -212,7 +219,7 @@ async function renderMCPxy() {
     report.append(table(["Step", "Status", "Evidence", "Wyrit run ID"],
       latest.steps.map((step, index) => {
         const id = latest.run_ids[["discovery", "read", "write", "guest"][index]];
-        return [step.name, step.status, step.evidence, id ? node("code", id) : "—"];
+        return [step.name, step.status, step.evidence, id ? runLink(id, {q: id}) : "—"];
       }), ""));
   }
 }
@@ -313,7 +320,9 @@ function credentialForm(revision, payload, stores = []) {
   const dialog = document.getElementById("credential-dialog");
   const form = node("form");
   const title = {add: "Add credential", rotate: "Rotate credential", move: "Move credential"}[payload.action];
-  form.append(node("h2", title));
+  const heading = node("h2", title);
+  heading.id = "credential-dialog-title";
+  form.append(heading);
   if (payload.name !== undefined) form.append(node("p", payload.name));
   if (payload.server) form.append(node("p", payload.server + " · " + payload.header));
   const fields = node("div", undefined, "fields");
@@ -475,6 +484,7 @@ function syncTransport() {
 }
 
 function openEditor(server) {
+  editorTrigger = document.activeElement;
   previous = server?.name ?? null;
   edited = server?.settings ?? {};
   editorRevision = state.revision;
@@ -647,12 +657,14 @@ function limitBlock(title, name, effective, overrides) {
 let feedCursor = 0;
 let monitorEpoch = "";
 let sourceRevision = "";
+let scopeRevision = "";
 let feedStart = 0;
 const feedSourceUpdates = new Map();
 let monitorBusy = false;
 let monitorRepeat = false;
 let feedPaused = false;
 const monitorWindow = document.getElementById("monitor-window");
+const activeRunFilters = {};
 const marks = {SUCCEEDED: ["✓", "ok"], FAILED: ["×", "error"], DENIED: ["⊘", "denied"], UNKNOWN: ["?", "warn"]};
 
 function outcome(value) {
@@ -672,6 +684,7 @@ function monitorUrl(path, query) {
 function sourceLink(ref) {
   const link = node("a", ref, "mono");
   link.href = monitorUrl("source", {ref});
+  link.setAttribute("aria-label", "Open ledger record " + ref);
   link.target = "_blank";
   link.rel = "noopener";
   return link;
@@ -760,6 +773,7 @@ function runCard(row, preview) {
   const run = row.record;
   const article = node("details", undefined, "run-row");
   article.dataset.ended = run.ended_at;
+  article.dataset.ref = row.ref;
   const summary = node("summary");
   const fields = node("span", undefined, "run-fields");
   const sequence = run.actions.map(action => action.capability?.split(".").at(-1) ?? "—");
@@ -773,7 +787,7 @@ function runCard(row, preview) {
   const source = node("pre", undefined, "run-source");
   const save = node("div");
   const unavailable = run.source_status === "withheld" ?
-    "source withheld: looked like a credential" : "No retained source";
+    "Source was withheld because it appeared to contain a credential." : "No retained source for this run.";
   let previewExpiry;
   let sourceExpiry;
   function showPreview(value) {
@@ -791,11 +805,12 @@ function runCard(row, preview) {
   const id = node("p", undefined, "run-id");
   id.append(document.createTextNode("Run " + run.run_id + " · Ledger "), sourceLink(row.ref));
   article.append(summary, id);
-  if (reason) article.append(node("p", reason));
+  if (reason) article.append(node("p", reason, "run-reason"));
   article.append(source, save);
   article.append(table(["Call", "Capability", "Outcome", "Duration", "Result size"],
     run.actions.map((action, index) => {
       const status = outcome(action.outcome);
+      if (action.reason) status.append(node("div", action.reason, "prose"));
       if (action.outcome === "UNKNOWN") status.append(node("div", "Check the downstream system.", "prose"));
       return [action.call_id ?? index + 1, capabilityName(action.capability), status,
         elapsed(action.duration_seconds), action.result_size_bytes == null ? "—" : action.result_size_bytes + " B"];
@@ -841,30 +856,50 @@ function runCard(row, preview) {
     }
   }
   article.addEventListener("toggle", loadCapture);
-  feedSourceUpdates.set(row.ref, value => {
-    showPreview(value);
-    if (article.open) loadCapture();
+  feedSourceUpdates.set(row.ref, {
+    update(value) {
+      showPreview(value);
+      if (article.open) loadCapture();
+    },
+    dispose() {
+      ++requestVersion;
+      clearTimeout(previewExpiry);
+      clearTimeout(sourceExpiry);
+    },
   });
   article.append(capture);
   return article;
 }
 
 function renderMonitoring(data, requestedPaused, force) {
-  const reset = data.epoch !== monitorEpoch;
+  const reset = data.epoch !== monitorEpoch || data.feed_reset;
+  const feed = document.getElementById("run-feed");
+  if (data.feed_reset && (feed.contains(document.activeElement) || feed.querySelector("details[open]"))) return;
   if (reset) {
-    document.getElementById("run-feed").replaceChildren();
-    feedStart = Math.max(0, data.cursor - 50);
+    for (const entry of feedSourceUpdates.values()) entry.dispose();
+    feed.replaceChildren();
+    feedStart = data.feed_start;
     feedCursor = feedStart;
     feedSourceUpdates.clear();
   }
   if (sourceRevision !== data.source_revision) {
-    for (const [ref, update] of feedSourceUpdates) update(data.previews[ref]);
+    for (const [ref, entry] of feedSourceUpdates) entry.update(data.previews[ref]);
     sourceRevision = data.source_revision;
   }
   monitorEpoch = data.epoch;
   if (!feedPaused && !requestedPaused) {
-    const feed = document.getElementById("run-feed");
+    scopeRevision = data.scope_revision;
     feed.querySelector(".empty-feed")?.remove();
+    if (data.feed_since != null) {
+      for (const card of [...feed.children]) {
+        const ended = Number(card.dataset.ended);
+        const inPeriod = ended > data.feed_since || (ended === data.feed_since && activeRunFilters.period === "today");
+        if (inPeriod || card.open || card.contains(document.activeElement)) continue;
+        feedSourceUpdates.get(card.dataset.ref)?.dispose();
+        feedSourceUpdates.delete(card.dataset.ref);
+        card.remove();
+      }
+    }
     let existing = feed.firstElementChild;
     for (const row of data.feed) {
       while (existing && Number(existing.dataset.ended) > row.record.ended_at) {
@@ -872,10 +907,13 @@ function renderMonitoring(data, requestedPaused, force) {
       }
       feed.insertBefore(runCard(row, data.previews[row.ref]), existing);
     }
-    if (!feed.childElementCount) feed.append(node("p", "No recorded runs.", "prose muted empty-feed"));
+    if (!feed.childElementCount) {
+      const empty = Object.keys(activeRunFilters).length ? "No runs match these filters." : "No recorded runs.";
+      feed.append(node("p", empty, "prose muted empty-feed"));
+    }
     feedCursor = data.cursor;
   }
-  if (!reset && !force && (document.activeElement.closest("#monitor table") ||
+  if (!reset && !force && (document.activeElement.closest("#monitor table, #health") ||
       document.querySelector("#health details[open], #capability-stats details[open], #server-history details[open]"))) return;
   const strip = data.health;
   const status = document.getElementById("health");
@@ -949,7 +987,8 @@ async function refreshMonitoring(force = false) {
   try {
     const data = await request(monitorUrl("monitor", {
       window: monitorWindow.value, after: feedCursor, paused: requestedPaused ? "1" : "0",
-      start: feedStart, source_revision: sourceRevision,
+      start: feedStart, source_revision: sourceRevision, scope_revision: scopeRevision,
+      ...activeRunFilters,
     }));
     renderMonitoring(data, requestedPaused, force);
     message("", "monitor-message");
@@ -1015,22 +1054,41 @@ function setNavCount(id, count) {
   badge.hidden = false;
 }
 
+function runsUrl(filters) {
+  const query = new URLSearchParams(filters).toString();
+  return query ? "/runs?" + query : "/runs";
+}
+
+function runLink(label, filters, accessibleName) {
+  const link = node("a", label);
+  link.href = runsUrl(filters);
+  if (accessibleName) link.setAttribute("aria-label", accessibleName);
+  return link;
+}
+
 function renderOverview(data) {
   monitorEpoch = data.epoch;
   const values = data.headlines;
   setNavCount("attention-count", data.attention.length);
   setNavCount("server-count", values.total);
   const metrics = [
-    ["Servers connected", values.connected + " of " + values.total],
-    ["Runs today", values.runs, values.success_rate == null ? "No completed runs today" :
+    ["Servers connected", values.connected + " of " + values.total, {scope: "connected"}],
+    ["Runs today", values.runs, {period: "today"}, values.success_rate == null ? "No completed runs today" :
       (values.success_rate * 100).toFixed(1) + "% succeeded"],
-    ["Writes denied today", values.writes_denied],
-    ["Recipes waiting for review", values.recipes_waiting],
+    ["Writes denied today", values.writes_denied, {period: "today", outcome: "WRITE_DENIED"}],
+    ["Recipes waiting for review", values.recipes_waiting, {scope: "review"}],
   ];
-  document.getElementById("headlines").replaceChildren(...metrics.map(([label, value, detail]) => {
+  document.getElementById("headlines").replaceChildren(...metrics.map(([label, value, filters, detail]) => {
     const card = node("div");
-    card.append(node("dt", label), node("dd", value, "metric-value"));
-    if (detail) card.append(node("dd", detail, "muted"));
+    const number = node("dd", filters ? undefined : value, "metric-value");
+    if (filters) number.append(runLink(value, filters, label + ": " + value));
+    card.append(node("dt", label), number);
+    if (detail) {
+      const breakdown = node("dd", undefined, "muted");
+      if (values.success_rate == null) breakdown.textContent = detail;
+      else breakdown.append(runLink(detail, {period: "today", outcome: "SUCCESS"}));
+      card.append(breakdown);
+    }
     return card;
   }));
 
@@ -1038,24 +1096,27 @@ function renderOverview(data) {
   for (const item of data.attention) {
     const count = item.refs?.length;
     const runs = count === 1 ? "run" : "runs";
-    const [sentence, action, href] = {
-      server: [item.name + " is down.", "Manage servers", "/servers"],
+    const [sentence, filters] = {
+      server: [item.name + " is down.", {server: item.name}],
       credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
-        "Manage credentials", "/credentials"],
-      mcpxy: ["MCPxy pairing has not been checked live", "Open MCPxy", "/mcpxy"],
-      recipe: [item.name + " is waiting for review.", "Review recipe", "/recipes#recipe-" + item.name],
+        {}],
+      mcpxy: ["MCPxy pairing has not been checked live.", {server: "mcpxy-pairing"}],
+      recipe: [item.name + " is waiting for review.", {recipe: item.name}],
       writes: [values.writes_denied + (values.writes_denied === 1 ?
-        " write was denied today." : " writes were denied today."), "Review write policy", "/policy#policy"],
-      failure: [count + " " + runs + " had failures in the last hour.", "Inspect runs", "/runs#run-feed"],
-      unknown: [count + " " + runs + " had UNKNOWN outcomes in the last hour.", "Inspect runs", "/runs#run-feed"],
+        " write was denied today." : " writes were denied today."), {period: "today", outcome: "WRITE_DENIED"}],
+      failure: [count + " " + runs + " had failures in the last hour.", {period: "hour", outcome: "FAILED"}],
+      unknown: [count + " " + runs + " had unknown outcomes in the last hour.", {period: "hour", outcome: "UNKNOWN"}],
     }[item.kind];
-    const link = node("a", action);
-    link.href = href;
     const row = node("li");
     row.append(node("p", sentence));
-    if (item.refs) row.append(sources(item.refs, "Evidence"));
     if (item.kind === "recipe") row.append(node("span", "Recipe status: " + item.state, "muted"));
-    row.append(link);
+    const links = node("div", undefined, "actions");
+    if (item.kind === "credential") {
+      for (const server of item.servers) links.append(runLink("Runs for " + server, {server}));
+    } else {
+      links.append(runLink("View runs", filters, "View runs. " + sentence));
+    }
+    row.append(links);
     list.append(row);
   }
   document.getElementById("needs-you").replaceChildren(data.attention.length ? list :
@@ -1071,7 +1132,9 @@ function renderOverview(data) {
   document.getElementById("overview-runs").replaceChildren(table(
     ["Time", "Outcome", "Capability sequence", "Duration"],
     data.last_runs.map(run => [
-      node("time", timeLabel(run.ended_at), "mono"), outcome(run.outcome),
+      run.run_id ? runLink(timeLabel(run.ended_at), {q: run.run_id}, "View run " + run.run_id) :
+        node("time", timeLabel(run.ended_at), "mono"),
+      outcome(run.outcome),
       run.capabilities.length ? node("span", run.capabilities.map(id => id ?? "—").join(" → "), "mono") : "No calls",
       node("span", elapsed(run.duration), "mono"),
     ]), "No recorded runs."
@@ -1235,7 +1298,10 @@ document.getElementById("refresh-credentials").addEventListener("click", () => {
   if (!busy) renderCredentials().catch(error => message(error.message));
 });
 document.getElementById("add").addEventListener("click", () => openEditor());
-document.getElementById("cancel").addEventListener("click", () => { editor.hidden = true; });
+document.getElementById("cancel").addEventListener("click", () => {
+  editor.hidden = true;
+  editorTrigger?.focus();
+});
 document.getElementById("test").addEventListener("click", () => submitServer("test"));
 editor.elements.transport.addEventListener("change", syncTransport);
 document.getElementById("add-header").addEventListener("click", () => addHeader());
@@ -1245,6 +1311,20 @@ editor.addEventListener("submit", event => {
 });
 document.getElementById("query").addEventListener("input", renderCatalog);
 monitorWindow.addEventListener("change", () => refreshMonitoring(true));
+const runFilters = document.getElementById("run-filters");
+const runQuery = new URLSearchParams(location.search);
+for (const input of runFilters.querySelectorAll("[name]")) {
+  input.value = runQuery.get(input.name) ?? "";
+  if (input.value) activeRunFilters[input.name] = input.value;
+}
+runFilters.addEventListener("submit", event => {
+  event.preventDefault();
+  const filters = {};
+  for (const [name, value] of new FormData(runFilters)) {
+    if (value.trim()) filters[name] = value.trim();
+  }
+  location.assign(runsUrl(filters));
+});
 document.getElementById("pause-feed").addEventListener("click", event => {
   feedPaused = !feedPaused;
   event.currentTarget.setAttribute("aria-pressed", String(feedPaused));

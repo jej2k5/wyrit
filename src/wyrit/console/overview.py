@@ -1,13 +1,12 @@
 """Read-only Overview projection of the records used by Runs."""
 
-from datetime import datetime
-
 from ..recipes import REVIEW_STATES
-from .monitoring import WINDOWS, active_health, write_denied
+from .monitoring import active_health, run_period_start, write_denied
 
 
 def overview(monitor, host, config, *, now):
-    today = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    today = run_period_start("today", now)
+    hour = run_period_start("hour", now)
     active = active_health(monitor.health.poll(), host.monitor_id)
     servers, attention = [], []
     for server in config.servers:
@@ -37,7 +36,7 @@ def overview(monitor, host, config, *, now):
             writes += denials
             if denials:
                 denial_refs.append(row["ref"])
-        if run["ended_at"] > now - WINDOWS["hour"]:
+        if run["ended_at"] > hour:
             outcomes = {run["outcome"], *(action["outcome"] for action in run["actions"])}
             if "FAILED" in outcomes:
                 failure_refs.append(row["ref"])
@@ -51,7 +50,7 @@ def overview(monitor, host, config, *, now):
     for row in sorted(reversed(runs), key=lambda row: row["record"]["ended_at"], reverse=True)[:5]:
         run = row["record"]
         last_runs.append({
-            "ended_at": run["ended_at"], "outcome": run["outcome"],
+            "run_id": run.get("run_id"), "ended_at": run["ended_at"], "outcome": run["outcome"],
             "capabilities": [action.get("capability") for action in run["actions"]],
             "duration": max(0, run["ended_at"] - run["started_at"]),
         })

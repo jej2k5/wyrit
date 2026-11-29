@@ -38,7 +38,7 @@ args = ["/path/to/wyrit/hello_mcp.py"]
 expose = ["greet"]
 ```
 
-Start the console with `python -m wyrit.console --config wyrit.toml` and open `http://127.0.0.1:4790`. Check the server under **Servers** and look for `hello.greet` under **Capabilities**.
+Start the console with `python -m wyrit.console --config wyrit.toml` and open `http://127.0.0.1:4790`. Check the server under **Servers** and look for `hello.greet` under **Capabilities and policy**.
 
 Configure your MCP client to launch the virtual environment's Python as a stdio server with arguments `-m wyrit.mcp_server --config /path/to/wyrit/wyrit.toml`. Call Wyrit's `search` tool with `{"query":"greet"}`, then pass this JavaScript as the `source` argument to `execute`.
 
@@ -48,9 +48,87 @@ return await tools.call("hello.greet", {name: "Ada"});
 
 The run returns a greeting and records a `SUCCEEDED` action. The console and MCP process each load their own host. After editing the configuration, reload the console and restart the MCP process.
 
+## Use the management console
+
+| Page | What you can do |
+|---|---|
+| **Overview** | Check server health, today's activity, the last five runs, and items under **Needs you**. Select a total or an item under **Needs you** to open the corresponding filtered Runs feed. |
+| **Servers** | Add, edit, test, enable, or remove a downstream server. Use credential references for HTTPS headers. |
+| **Credentials** | See configured stores, credential status, and the servers that use each reference. Test references here, and add or rotate entries in writable stores. Manage read-only stores in their source systems. |
+| **Capabilities and policy** | Search discovered tool IDs and schemas, control exposure and write allowances, and configure execution limits. |
+| **Recipes** | Review pending, unapproved, or stale recipes and inspect their source, schema, and declared capabilities. Approve or reject proposals and manage recipes in the library. Set `recipes_path` in the TOML to enable recipes. |
+| **MCPxy** | Pair an HTTPS upstream using a credential-store reference, inspect discovered tools, and open run IDs from the latest live check. |
+| **Runs** | Filter the ledger by outcome, server name, capability ID, recipe name, or period. Search by full or partial run ID. Open a row for retained source, individual calls, failure reasons, and ledger evidence. From a successful run with retained source, choose **Save as recipe** to submit it for review. |
+
+Select **Apply filters** to combine Runs filters. Server names, capability IDs, and recipe names match exactly. Run ID search ignores case. The unfiltered live feed starts with the latest 50 ledger entries, and filtered views search older entries too. **Pause feed** holds the visible feed while you inspect it. The **Activity window** controls the capability, policy, and server history views. If a call has an unknown outcome, check the downstream system before retrying.
+
+## Choose a credential store
+
+Choose the store where the trusted Wyrit host runs. Set `credentials.default` to the alias from one example below. An HTTPS header can select a different store with `store = "alias"` in its reference. For example, under `[servers.remote.headers]` use `Authorization = { secret = "mcp-api", prefix = "Bearer " }`.
+
+**Desktop.** Select the platform store automatically. Wyrit uses Keychain on macOS, libsecret on Linux, and Windows Credential Manager on Windows.
+
+```toml
+[credentials]
+default = "auto"
+```
+
+**Container.** Mount one file per secret in a read-only directory. For a reference named `mcp-api`, mount `/run/secrets/mcp-api`.
+
+```toml
+[credentials]
+default = "mounted"
+
+[credentials.stores.mounted]
+type = "file"
+path = "/run/secrets"
+```
+
+**Cloud.** Install the extra for the provider, such as `python -m pip install '.[aws]'` from this checkout. Grant the host identity read access to the chosen secret names. This example reads `production/mcp-api` from AWS Secrets Manager. The [sample config](../wyrit.example.toml) also shows Google Secret Manager and Azure Key Vault.
+
+```toml
+[credentials]
+default = "cloud"
+
+[credentials.stores.cloud]
+type = "aws"
+region = "us-east-1"
+prefix = "production/"
+```
+
+**HashiCorp Vault.** Use a KV v2 mount. This example reads the `access` field under `production/services/mcp-api`. Supply the host's Vault login token through the mounted file. The sample config also documents AppRole.
+
+```toml
+[credentials]
+default = "team"
+
+[credentials.stores.team]
+type = "vault"
+address = "https://vault.example.com"
+mount = "secret"
+path = "production/services"
+field = "access"
+token_file = "/run/secrets/vault-token"
+```
+
+**1Password.** Install `op` and enable its desktop integration. This example resolves `mcp-api` to the `password` field on the **MCP API** item in the **Production** vault. For a headless host, install the `1password` extra and configure `service_account_token_file`.
+
+```toml
+[credentials]
+default = "team"
+
+[credentials.stores.team]
+type = "1password"
+vault = "Production"
+field = "password"
+items = { mcp-api = "MCP API" }
+```
+
 ## Optionally pair with MCPxy
 
-With MCPxy running and a GitHub upstream configured, uncomment the MCPxy block in `wyrit.example.toml` or add it to your existing Wyrit config.
+Open **MCPxy** in the console, enter the HTTPS base URL, upstream slug, credential store, and name of the secret for the proxy credential, then select **Save pairing**. Use a test upstream and follow the [live check handoff](HANDOFF_PHASE_28.md) to verify discovery and write denial.
+
+You can also configure an MCPxy server directly in TOML. With MCPxy running and a GitHub upstream configured, uncomment the MCPxy block in `wyrit.example.toml` or add it to your existing Wyrit config.
 
 ```toml
 [servers.mcpxy]

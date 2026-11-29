@@ -18,7 +18,7 @@
     <a href="/mcpxy" data-target="mcpxy">MCPxy</a>
     <div class="section-label">Control</div>
     <a href="/capabilities" data-target="capabilities">Capabilities and policy</a>
-    <a href="/recipes" data-target="recipes"></a>
+    <a href="/recipes" data-target="recipes">Recipes</a>
     <div class="section-label">Watch</div>
     <a href="/runs" data-target="monitor">Runs</a>
   </nav>
@@ -44,7 +44,7 @@
     <div id="credential-stores"></div>
     <h2>Credentials</h2>
     <div id="credential-list"></div>
-    <dialog id="credential-dialog"></dialog>
+    <dialog id="credential-dialog" aria-labelledby="credential-dialog-title"></dialog>
   </section>
   <section id="mcpxy" hidden>
     <form id="mcpxy-pair"></form>
@@ -99,7 +99,49 @@
   </section>
   <section id="monitor" hidden>
     <div class="toolbar">
-      <label>Window
+      <h2>Live run feed</h2>
+      <button id="pause-feed" type="button" aria-pressed="false">Pause feed</button>
+    </div>
+    <form id="run-filters" class="actions" action="/runs">
+      <label>Outcome
+        <select name="outcome">
+          <option value="">All outcomes</option>
+          <option value="SUCCESS">Successful run</option>
+          <option value="FAILED">Failed run or call</option>
+          <option value="TIMED_OUT">Timed out</option>
+          <option value="CANCELLED">Cancelled</option>
+          <option value="SUCCEEDED">Successful call</option>
+          <option value="DENIED">Denied call</option>
+          <option value="WRITE_DENIED">Write denied by policy</option>
+          <option value="UNKNOWN">Unknown outcome</option>
+        </select>
+      </label>
+      <label>Server name<input name="server" autocomplete="off"></label>
+      <label>Capability ID<input name="capability" autocomplete="off"></label>
+      <label>Recipe name<input name="recipe" autocomplete="off"></label>
+      <label>Search run IDs<input name="q" type="search" autocomplete="off"></label>
+      <label>Run period
+        <select name="period">
+          <option value="">Any time</option>
+          <option value="today">Today</option>
+          <option value="hour">Last hour</option>
+        </select>
+      </label>
+      <label>Run group
+        <select name="scope">
+          <option value="">All runs</option>
+          <option value="connected">Connected servers</option>
+          <option value="review">Recipes awaiting review</option>
+        </select>
+      </label>
+      <button type="submit">Apply filters</button>
+      <a href="/runs">Clear filters</a>
+    </form>
+    <p id="monitor-message" role="status" hidden></p>
+    <div id="run-feed"></div>
+    <h2>Activity and history</h2>
+    <div class="toolbar">
+      <label>Activity window
         <select id="monitor-window">
           <option value="hour">Last hour</option>
           <option value="day">Last day</option>
@@ -107,7 +149,6 @@
         </select>
       </label>
     </div>
-    <p id="monitor-message" role="status" hidden></p>
     <h2>Capability activity</h2>
     <div id="capability-stats"></div>
     <h2>Limits hit and writes denied</h2>
@@ -119,11 +160,6 @@
       <summary>Capture settings</summary>
       <div id="capture-settings"></div>
     </details>
-    <div class="toolbar">
-      <h2>Live run feed</h2>
-      <button id="pause-feed" type="button" aria-pressed="false">Pause feed</button>
-    </div>
-    <div id="run-feed"></div>
   </section>
 </main>
 <script nonce="@NONCE@">@SCRIPT@</script>

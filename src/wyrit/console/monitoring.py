@@ -1,6 +1,7 @@
 """Incremental, read-only projections of trusted host records."""
 
 from collections import Counter, defaultdict
+from datetime import datetime
 import fcntl
 import json
 import math
@@ -218,6 +219,58 @@ def summarize(runs, history, host, now, window):
     }
 
 
+def run_period_start(period, now):
+    if period == "today":
+        return datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    return now - WINDOWS["hour"] if period == "hour" else None
+
+
+def matching_runs(rows, filters, now):
+    period = filters.get("period")
+    start = run_period_start(period, now)
+    outcome = filters.get("outcome")
+    search = filters.get("q", "").casefold()
+    servers = filters.get("servers")
+    if filters.get("server"):
+        requested = {filters["server"]}
+        servers = requested if servers is None else servers & requested
+    server_names = filters.get("server_names", {})
+
+    def action_server(action):
+        if action.get("server") is not None:
+            return action["server"]
+        namespace = (action.get("capability") or "").rpartition(".")[0]
+        return server_names.get(namespace)
+
+    for row in rows:
+        run = row["record"]
+        actions = run["actions"]
+        if start is not None and not start <= run["ended_at"] <= now:
+            continue
+        if period == "hour" and run["ended_at"] == start:
+            continue
+        if search and search not in run["run_id"].casefold():
+            continue
+        if filters.get("recipe") and run.get("recipe") != filters["recipe"]:
+            continue
+        if "recipes" in filters and run.get("recipe") not in filters["recipes"]:
+            continue
+        if servers is not None and not any(action_server(action) in servers for action in actions):
+            continue
+        if filters.get("capability") and not any(
+            action.get("capability") == filters["capability"] for action in actions
+        ):
+            continue
+        if outcome == "WRITE_DENIED":
+            if not any(write_denied(action) for action in actions):
+                continue
+        elif outcome and run["outcome"] != outcome and not any(
+            action["outcome"] == outcome for action in actions
+        ):
+            continue
+        yield row
+
+
 class Monitoring:
     def __init__(self, path):
         self.epoch = uuid4().hex
@@ -229,16 +282,21 @@ class Monitoring:
         self.runs.close()
         self.health.close()
 
-    def snapshot(self, host, window, after, epoch, *, paused=False, now=None):
+    def snapshot(self, host, window, after, epoch, *, paused=False, now=None, filters=None):
         runs = self.runs.poll()
+        filters = filters or {}
+        now = time.time() if now is None else now
         if epoch != self.epoch or after > len(runs):
-            after = max(0, len(runs) - 50)
+            after = 0 if filters else max(0, len(runs) - 50)
         return {
-            **summarize(runs, self.health.poll(), host, time.time() if now is None else now, window),
+            **summarize(runs, self.health.poll(), host, now, window),
             "epoch": self.epoch,
-            # Initial view is bounded. Older records remain reachable by their source references.
+            "feed_start": after,
+            "feed_since": run_period_start(filters.get("period"), now),
+            # The unfiltered live view starts with the latest 50 ledger entries.
             "feed": [] if paused else sorted(
-                reversed(runs[after:]), key=lambda row: row["record"]["ended_at"], reverse=True,
+                matching_runs(reversed(runs[after:]), filters, now),
+                key=lambda row: row["record"]["ended_at"], reverse=True,
             ),
             "cursor": len(runs),
         }

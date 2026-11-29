@@ -13,9 +13,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
@@ -233,7 +235,7 @@ X-Desktop = { secret = "current" }
                                        "capabilities": tools, "at": now - 60})
         denied = {"outcome": "DENIED", "reason": "WRITE_POLICY", "capability": "up.write"}
         with open_ledger(ledger_path) as ledger:
-            for offset, result, actions in (
+            for index, (offset, result, actions) in enumerate((
                 (60, "SUCCESS", [denied, denied, {"outcome": "UNKNOWN", "capability": "up.read"}]),
                 (90, "FAILED", []),
                 (3600, "FAILED", []),
@@ -241,14 +243,31 @@ X-Desktop = { secret = "current" }
                 (43201, "SUCCESS", [denied]),
                 (50000, "SUCCESS", []),
                 (-10, "FAILED", []),
-            ):
+            ), 1):
                 ended = now - offset
-                append_record(ledger, {"outcome": result, "started_at": ended - 2,
+                recipe = {"recipe": "review-me"} if index in (1, 2) else {}
+                append_record(ledger, {"run_id": f"overview-run-{index}", **recipe,
+                                       "outcome": result, "started_at": ended - 2,
                                        "ended_at": ended, "actions": actions})
         with (patch.object(self.host, "_ledger_path", ledger_path),
               patch.object(self.host, "_recipes", recipe_store),
               patch("src.wyrit.console.__main__.time.time", return_value=now)):
             status, response, _ = self.request("/api/overview")
+            for query, expected in (
+                ("scope=connected", ["r1", "r5"]),
+                ("scope=review", ["r1", "r2"]),
+                ("period=today", ["r1", "r2", "r3", "r4"]),
+                ("period=today&outcome=SUCCESS", ["r1", "r4"]),
+                ("period=today&outcome=WRITE_DENIED", ["r1"]),
+                ("period=hour&outcome=FAILED", ["r2"]),
+                ("period=hour&outcome=UNKNOWN", ["r1"]),
+                ("recipe=review-me", ["r1", "r2"]),
+                ("q=overview-run-1", ["r1"]),
+            ):
+                with self.subTest(query=query):
+                    status_code, body, _ = self.request("/api/monitor?" + query)
+                    self.assertEqual(status_code, 200, body)
+                    self.assertEqual([row["ref"] for row in json.loads(body)["feed"]], expected)
         self.assertEqual(status, 200, response)
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
@@ -284,6 +303,155 @@ X-Desktop = { secret = "current" }
         for key in ("attention", "servers", "last_runs"):
             self.assertEqual(data[key], [])
 
+    def test_runs_filters_use_full_ledger_and_advance_cursor(self):
+        ledger_path = self.directory / "runs.jsonl"
+        now = datetime(2025, 1, 15, 12).timestamp()
+        self.path.write_text('[servers.alpha]\nnamespace = "up"\ntransport = "stdio"\n'
+                             'command = "offline-peer"\nexpose = "all"\n')
+        success = {"outcome": "SUCCEEDED", "capability": "up.read"}
+        denied = {"outcome": "DENIED", "reason": "WRITE_POLICY", "server": "alpha", "capability": "up.write"}
+        unknown = {"outcome": "UNKNOWN", "server": "beta", "capability": "other.read"}
+
+        def add(ledger, run_id, outcome, age, actions=(), **metadata):
+            append_record(ledger, {"run_id": run_id, "outcome": outcome, "started_at": now - age - 1,
+                                   "ended_at": now - age, "actions": list(actions), **metadata})
+
+        with open_ledger(ledger_path) as ledger:
+            add(ledger, "Older-Match", "SUCCESS", 86400, (success,), recipe="daily")
+            add(ledger, "Today-Match", "FAILED", 60, (denied, unknown), recipe="daily")
+            add(ledger, "Guest-Denial", "FAILED", 120, ({"outcome": "DENIED"},))
+            for index in range(51):
+                add(ledger, f"other-{index}", "CANCELLED", index + 1)
+
+        def snapshot(**filters):
+            query = urlencode(filters)
+            self.assertEqual(self.request("/runs?" + query)[0], 200)
+            status, body, _ = self.request("/api/monitor?" + query)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        with (patch.object(self.host, "_ledger_path", ledger_path),
+              patch("src.wyrit.console.__main__.time.time", return_value=now)):
+            self.assertEqual(len(snapshot()["feed"]), 50)
+            for filters, ids in (
+                ({"outcome": "FAILED"}, ["Today-Match", "Guest-Denial"]),
+                ({"outcome": "UNKNOWN"}, ["Today-Match"]),
+                ({"outcome": "WRITE_DENIED"}, ["Today-Match"]),
+                ({"outcome": "SUCCESS"}, ["Older-Match"]),
+                ({"server": "alpha"}, ["Today-Match", "Older-Match"]),
+                ({"capability": "up.read"}, ["Older-Match"]),
+                ({"recipe": "daily"}, ["Today-Match", "Older-Match"]),
+                ({"q": "-MATCH"}, ["Today-Match", "Older-Match"]),
+                ({"q": "absent"}, []),
+                ({"scope": "connected"}, []),
+                ({"scope": "review"}, []),
+                ({"recipe": "daily", "period": "today", "server": "alpha", "outcome": "FAILED",
+                  "capability": "up.write", "q": "today"}, ["Today-Match"]),
+            ):
+                with self.subTest(filters=filters):
+                    self.assertEqual([row["record"]["run_id"] for row in snapshot(**filters)["feed"]], ids)
+            first = snapshot(server="alpha")
+            with open_ledger(ledger_path) as ledger:
+                add(ledger, "new-match", "SUCCESS", 1, (success,))
+                add(ledger, "new-miss", "SUCCESS", 1, (unknown,))
+            next_feed = snapshot(server="alpha", epoch=first["epoch"], after=first["cursor"])
+            self.assertEqual([row["record"]["run_id"] for row in next_feed["feed"]], ["new-match"])
+            self.assertEqual(next_feed["cursor"], first["cursor"] + 2)
+
+    @unittest.skipUnless(os.environ.get("WYRIT_BROWSER_TEST"), "Set WYRIT_BROWSER_TEST to a Playwright browser name")
+    def test_console_empty_pages_in_dark_theme_with_named_keyboard_controls(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        pages = {
+            "/": "Nothing needs your attention.",
+            "/servers": "No downstream servers configured.",
+            "/credentials": "No credentials found.",
+            "/mcpxy": "No live checks recorded.",
+            "/capabilities": "No capabilities match.",
+            "/policy": "No capabilities match.",
+            "/recipes": "No recipes waiting for review.",
+            "/runs": "No recorded runs.",
+            "/monitor": "No recorded runs.",
+        }
+        base = "http://127.0.0.1:4790"
+        self.enterContext(patch.object(self.host, "_ledger_path", self.directory / "empty-runs.jsonl"))
+
+        def respond(route):
+            browser_request = route.request
+            path = browser_request.url.removeprefix(base)
+            payload = browser_request.post_data_json if browser_request.method == "POST" else None
+            status, body, csp = self.request(path, payload, token=browser_request.headers.get("x-wyrit-token"),
+                                             origin=browser_request.headers.get("origin"))
+            content_type = ("application/json" if path.startswith("/api/") else
+                            "font/woff2" if path.endswith(".woff2") else "text/html")
+            route.fulfill(status=status, body=body, content_type=content_type,
+                          headers={"Content-Security-Policy": csp})
+
+        with (
+            sync_playwright() as playwright,
+            getattr(playwright, os.environ["WYRIT_BROWSER_TEST"]).launch(timeout=10000) as browser,
+        ):
+            page = browser.new_page(viewport={"width": 1024, "height": 768})
+            page.set_default_timeout(5000)
+            page.route(base + "/**", respond)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(base + "/")
+            page.get_by_label("Theme").select_option("dark")
+            for path, empty in pages.items():
+                with self.subTest(page=path):
+                    page.goto(base + path)
+                    expect(page.get_by_text(empty, exact=True).first).to_be_visible()
+                    self.assertEqual(page.locator("html").evaluate("(el) => getComputedStyle(el).colorScheme"), "dark")
+                    self.assertEqual(page.locator("html").evaluate("(el) => el.scrollWidth"), 1024)
+                    page.keyboard.press("Tab")
+                    self.assertTrue(page.evaluate('document.activeElement.matches(":focus-visible")'))
+                    self.assertEqual(page.locator(":focus").evaluate("(el) => getComputedStyle(el).outlineStyle"), "solid")
+                    if path == "/servers":
+                        page.get_by_role("button", name="Add server").click()
+                        page.get_by_role("button", name="Add header").click()
+                    if path == "/runs":
+                        page.get_by_text("Capture settings", exact=True).click()
+                        expect(page.get_by_text("Add a server to configure capture.")).to_be_visible()
+                    controls = page.locator("a[href], button, input, textarea, select, summary")
+                    for control in controls.all():
+                        if not control.is_visible():
+                            continue
+                        expect(control).to_have_accessible_name(re.compile(r"\S"))
+                        if control.is_enabled() and control.evaluate("(el) => el.tagName !== 'SUMMARY'"):
+                            self.assertGreaterEqual(control.evaluate("(el) => el.tabIndex"), 0)
+            page.goto(base + "/")
+            page.get_by_role("link", name="Runs today: 0").click()
+            expect(page.get_by_label("Run period")).to_have_value("today")
+            expect(page.get_by_text("No runs match these filters.")).to_be_visible()
+            page.get_by_label("Search run IDs").fill("missing-id")
+            page.get_by_role("button", name="Apply filters").click()
+            expect(page.get_by_label("Search run IDs")).to_have_value("missing-id")
+            self.assertIn("q=missing-id", page.url)
+
+            run_id, source = "sample-run", "const value = 1;\nreturn value;"
+            now = time.time()
+            with open_ledger(self.host.ledger_path) as ledger:
+                append_record(ledger, {"run_id": run_id, "started_at": now - 2, "ended_at": now - 1,
+                                       "outcome": "FAILED", "reason": "The tool returned an error.",
+                                       "actions": [{"capability": "peer." + "x" * 190, "outcome": "UNKNOWN"}]})
+            CaptureStore(self.host.ledger_path).save_source(run_id, source, set(), {})
+            page.goto(base + "/runs?q=" + run_id)
+            summary = page.locator(".run-row > summary")
+            expect(summary).to_have_accessible_name(re.compile("FAILED"))
+            summary.focus()
+            page.keyboard.press("Enter")
+            expect(page.locator(".run-source:visible")).to_have_text(source)
+            expect(page.locator(".run-row table")).to_contain_text("UNKNOWN")
+            expect(page.get_by_text("The tool returned an error.")).to_be_visible()
+            expect(page.get_by_role("link", name="Open ledger record r1")).to_be_visible()
+            self.assertEqual(page.locator("html").evaluate("(el) => el.scrollWidth"), 1024)
+
+            page.route(base + "/api/overview", lambda route: route.abort())
+            page.goto(base + "/")
+            expect(page.get_by_role("status").filter(has_text="Could not reach the console.")).to_be_visible()
+            self.assertEqual(errors, [])
+
     @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
     def test_overview_renders_empty_state_and_machine_text(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
@@ -295,6 +463,7 @@ class Element {
   children = [];
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
+  setAttribute(name, value) { this[name] = value; }
 }
 const panels = new Map();
 const document = {
@@ -305,7 +474,7 @@ const document = {
   },
 };
 const code = fs.readFileSync(process.argv[2], "utf8");
-const context = vm.createContext({document, health: status => status, outcome: value => value,
+const context = vm.createContext({document, URLSearchParams, health: status => status, outcome: value => value,
   timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: "",
   table: (headers, rows, empty) => rows.length ? rows : empty});
 const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
@@ -320,26 +489,41 @@ assert.equal(panels.get("overview-servers").children[0], "No downstream servers 
 assert.equal(panels.get("overview-runs").children[0], "No recorded runs.");
 
 data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
-data.last_runs.push({ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
-data.attention.push({kind: "server", name: "Peer", refs: ["h1"]});
+data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
+data.attention.push(
+  {kind: "server", name: "Peer", refs: ["h1"]},
+  {kind: "recipe", name: "review-me", state: "pending"},
+  {kind: "credential", name: "KEY_NAME", state: "Missing", servers: ["Peer", "Second peer"]},
+  {kind: "mcpxy"},
+  {kind: "writes", refs: ["r1"]},
+  {kind: "failure", refs: ["r1"]},
+  {kind: "unknown", refs: ["r1"]},
+);
+headlines.success_rate = 0.5;
 context.renderOverview(data);
 const [[name, target]] = panels.get("overview-servers").children[0];
 assert.equal(name, "Peer");
 assert.equal(target.textContent, "HTTP");
 assert.equal(target.className, undefined);
 assert.equal(target.children[0].className, "mono");
-const [[, , sequence]] = panels.get("overview-runs").children[0];
+const [[run, , sequence]] = panels.get("overview-runs").children[0];
+assert.equal(run.href, "/runs?q=run-one");
 assert.equal(sequence.textContent, "peer.read");
 assert.equal(sequence.className, "mono");
-const [sentence, evidence, action] = panels.get("needs-you").children[0].children[0].children;
+const entries = panels.get("needs-you").children[0].children;
+const [sentence] = entries[0].children;
 assert.equal(sentence.textContent, "Peer is down.");
 assert.equal(sentence.className, undefined);
-assert.equal(evidence[0], "h1");
-assert.equal(action.href, "/servers");
-data.attention.push({kind: "recipe", name: "review-me", state: "pending"});
-context.renderOverview(data);
-assert.equal(panels.get("needs-you").children[0].children[1].children.at(-1).href,
-  "/recipes#recipe-review-me");
+assert.deepEqual(entries.flatMap(row => row.children.at(-1).children.map(link => link.href)), [
+  "/runs?server=Peer", "/runs?recipe=review-me", "/runs?server=Peer", "/runs?server=Second+peer",
+  "/runs?server=mcpxy-pairing", "/runs?period=today&outcome=WRITE_DENIED",
+  "/runs?period=hour&outcome=FAILED", "/runs?period=hour&outcome=UNKNOWN",
+]);
+assert.deepEqual(panels.get("headlines").children.flatMap(card =>
+  card.children.slice(1).flatMap(detail => detail.children.map(link => link.href))), [
+  "/runs?scope=connected", "/runs?period=today", "/runs?period=today&outcome=SUCCESS",
+  "/runs?period=today&outcome=WRITE_DENIED", "/runs?scope=review",
+]);
 """
         result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)

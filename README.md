@@ -18,6 +18,8 @@ The runtime receives no ambient credentials, network, filesystem, shell/process,
 
 The architecture and build roadmap are grounded in source inspection plus REA investigation of Cloudflare Code Mode. See `docs/research/` and `docs/REFERENCE_ARCHITECTURE.md`.
 
-## Status
+## Management console
 
-Pre-implementation. The repository is intentionally governed by buildctl before product code is written.
+After installing Wyrit, run `python -m wyrit.console --config wyrit.toml` and open `http://127.0.0.1:4790`. Use **Overview** to spot issues and open the filtered **Runs** feed. **Credentials** shows which downstream servers use each reference. **Recipes** provides review and approval, and **MCPxy** provides pairing and a live check. Use **Servers** and **Capabilities and policy** to manage connections, tool exposure, and execution limits.
+
+The quickstart covers the console and includes credential store examples for desktop, container, cloud, Vault, and 1Password. [Wyrit quickstart](docs/QUICKSTART.md)
