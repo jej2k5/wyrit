@@ -1,0 +1,11 @@
+{
+  "name": "wyrit",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "wyrit": "bin/wyrit-npx.cjs"
+  },
+  "files": [
+    "bin/wyrit-npx.cjs"
+  ]
+}

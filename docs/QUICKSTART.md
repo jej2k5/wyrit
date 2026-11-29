@@ -1,6 +1,6 @@
 # Wyrit quickstart
 
-## Run standalone
+## Manual install
 
 From the repository root, install Wyrit with Python 3.11 or later. Put Node.js on PATH for guest execution. On Linux, follow the [native sandbox verification handoff](HANDOFF_PHASE_19.md) before enabling guest execution.
 
@@ -38,9 +38,9 @@ args = ["/path/to/wyrit/hello_mcp.py"]
 expose = ["greet"]
 ```
 
-Start the console with `python -m wyrit.console --config wyrit.toml` and open `http://127.0.0.1:4790`. Check the server under **Servers** and look for `hello.greet` under **Capabilities and policy**.
+Start the console with `wyrit console --config wyrit.toml` and open `http://127.0.0.1:4790`. Check the server under **Servers** and look for `hello.greet` under **Capabilities and policy**.
 
-Configure your MCP client to launch the virtual environment's Python as a stdio server with arguments `-m wyrit.mcp_server --config /path/to/wyrit/wyrit.toml`. Call Wyrit's `search` tool with `{"query":"greet"}`, then pass this JavaScript as the `source` argument to `execute`.
+Configure your MCP client to launch `/path/to/wyrit/.venv/bin/wyrit` as a stdio server with arguments `mcp --config /path/to/wyrit/wyrit.toml`. Call Wyrit's `search` tool with `{"query":"greet"}`, then pass this JavaScript as the `source` argument to `execute`.
 
 ```javascript
 return await tools.call("hello.greet", {name: "Ada"});
