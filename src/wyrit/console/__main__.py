@@ -3,17 +3,18 @@
 import argparse
 from collections import defaultdict
 from hashlib import sha256
-from math import ceil
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
 import logging
+from math import ceil
 from pathlib import Path
 import secrets
 import time
 from sqlite3 import Error as StorageError
 from urllib.parse import parse_qs
+import webbrowser
 
 from ..capture import DEFAULT_SOURCE_SECONDS, CaptureStore, contains_credential
 from ..configured_host import configured_host
@@ -130,6 +131,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.reply(200, html.encode(), "text/html; charset=utf-8", nonce)
         elif self.path == FONT:
             self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
+        elif self.path == "/api/cli-status":
+            host = self.server.configuration.host
+            self.reply(200, {
+                "config": config_identity(self.server.configuration.path),
+                "healthy": sum(item.status == "connected" for item in host.health.values()),
+            })
         elif self.path == "/api/overview":
             self.run_configuration(self.overview_state)
         elif self.path == "/api/recipes":
@@ -382,11 +389,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self.reply(200, result)
 
 
-def main():
+def config_identity(path):
+    return sha256(str(path.resolve()).encode()).hexdigest()
+
+
+def main(argv=None, *, open_browser=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--port", type=int, default=4790)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
     # The downstream SDK can log URLs, protocol payloads and transport exceptions.
@@ -395,6 +406,8 @@ def main():
         path = args.config.resolve()
         with configured_host(path) as host, ConsoleServer(path, host, args.port) as server:
             print(f"Wyrit console at http://127.0.0.1:{args.port}", flush=True)
+            if open_browser and not webbrowser.open(f"http://127.0.0.1:{args.port}", new=2):
+                print(f"Open http://127.0.0.1:{args.port} in your browser.")
             server.serve_forever()
     except KeyboardInterrupt:
         pass

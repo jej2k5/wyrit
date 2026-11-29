@@ -111,9 +111,9 @@ class _Parser(argparse.ArgumentParser):
         super().error("Invalid arguments. Use --help for the command syntax.")
 
 
-def _parser():
-    parser = _Parser(prog="python -m wyrit.credentials")
-    parser.add_argument("--config", type=Path, default=Path("wyrit.toml"))
+def _parser(default_config=Path("wyrit.toml"), prog="python -m wyrit.credentials"):
+    parser = _Parser(prog=prog)
+    parser.add_argument("--config", type=Path, default=default_config)
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("stores", "set", "list", "test", "rm"):
         command = commands.add_parser(action)
@@ -127,8 +127,8 @@ def _parser():
     return parser
 
 
-def main(argv=None):
-    args = _parser().parse_args(argv)
+def main(argv=None, *, default_config=Path("wyrit.toml"), prog="python -m wyrit.credentials"):
+    args = _parser(default_config, prog).parse_args(argv)
     try:
         config = load_config(args.config, resolve_environment=args.action == "test",
                              test_server=args.name if args.action == "test" else None)

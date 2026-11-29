@@ -216,12 +216,12 @@ def _run_demo():
     ).run(transport="stdio")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Serve Wyrit's MCP tools over stdio.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--config", metavar="PATH", help="load downstream server configuration from TOML")
     mode.add_argument("--demo", action="store_true", help="serve the local demonstration capabilities")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.demo:
         _run_demo()
         return

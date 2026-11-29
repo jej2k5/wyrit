@@ -1,0 +1,107 @@
+# Copy to wyrit.toml and uncomment the servers you trust.
+# ledger_path = "runs.jsonl"
+# Relative paths are resolved against this file.
+# recipes_path = "recipes"
+[limits]
+run_deadline = 10.0       # Seconds, including runtime startup
+call_timeout = 5.0        # Seconds per capability call
+max_calls = 32
+max_output_bytes = 16384  # Per capability response and final return value
+
+[credentials]
+default = "auto"  # Use the desktop store for this platform.
+
+# [credentials.stores.work]
+# type = "keychain"  # Or libsecret on Linux, or wincred on Windows.
+# cache_seconds = 300  # Maximum permitted cache lifetime. Lookups run at each connection.
+
+# For a container, set credentials.default to "mounted".
+# [credentials.stores.mounted]
+# type = "file"
+# path = "/run/secrets"  # Default. Relative paths are based on the config file.
+
+# [credentials.stores.service]
+# type = "systemd"  # Reads from CREDENTIALS_DIRECTORY.
+
+# [credentials.stores.envs]
+# type = "env"
+# prefix = "WYRIT_"  # Optional. The credential github reads WYRIT_GITHUB.
+
+# Cloud stores use the identity of the machine running the trusted host.
+# Install the corresponding extra, for example pip install 'wyrit[aws]'.
+# [credentials.stores.aws-prod]
+# type = "aws"
+# region = "us-east-1"
+# prefix = "production/"
+# cache_seconds = 300  # Use 0 to disable caching.
+#
+# [credentials.stores.gcp-prod]
+# type = "gcp"
+# project = "my-project"
+# version = "latest"
+#
+# [credentials.stores.azure-prod]
+# type = "azure"
+# vault_url = "https://my-vault.vault.azure.net"
+
+# [credentials.stores.vault-prod]
+# type = "vault"
+# address = "https://vault.example.com"
+# mount = "secret"
+# path = "production/services"
+# field = "access"
+# token_file = "/run/secrets/vault-token"
+# For AppRole, replace token_file with role_id and secret_id_file.
+# namespace = "team"
+# ca_bundle = "/etc/ssl/team-ca.pem"
+#
+# [credentials.stores.op-prod]
+# type = "1password"
+# vault = "Production"
+# field = "password"
+# items = { github = "GitHub API" }
+# Uses op with desktop integration by default. For file authentication,
+# install 'wyrit[1password]' and set service_account_token_file.
+
+[servers]
+
+# [servers.local]
+# namespace = "local"
+# transport = "stdio"
+# command = "/absolute/path/to/mcp-server"
+# args = ["--stdio"]
+# expose = "all"
+# deny_writes = true  # Default. Set false to allow writes for this server.
+#
+# [servers.local.capabilities.update_item]
+# deny_writes = false  # Allow this write while the server default stays in force.
+#
+# [servers.local.capabilities.get_item]
+# classification = "read"  # Override the tool's MCP annotations.
+
+# [servers.remote]
+# namespace = "remote"
+# transport = "http"
+# url = "https://mcp.example.com/mcp"
+# expose = ["list_items", "get_item"]
+#
+# [servers.remote.limits]
+# run_deadline = 30.0
+# call_timeout = 15.0
+#
+# [servers.remote.headers]
+# Authorization = { env = "MCP_API_TOKEN", prefix = "Bearer " }
+# Or use Authorization = { secret = "github", prefix = "Bearer " }
+# Include store = "work" in the reference to select that configured store.
+# For an AWS JSON secret, select a string field:
+# Authorization = { secret = "github", store = "aws-prod", field = "access", prefix = "Bearer " }
+
+# Optional MCPxy pairing over Streamable HTTP. Replace the host and upstream slug.
+# [servers.mcpxy]
+# namespace = "github"
+# transport = "http"
+# url = "https://proxy.example.com/mcp/github"
+# expose = ["list_issues"]
+#
+# [servers.mcpxy.headers]
+# Authorization = { env = "MCPXY_PROXY_TOKEN", prefix = "Bearer " }

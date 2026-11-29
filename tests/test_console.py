@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
-from src.wyrit.console.__main__ import ConsoleServer
+from src.wyrit.console.__main__ import ConsoleServer, config_identity
 from src.wyrit.credentials import Reference, fingerprint
 from src.wyrit.host_config import load_config
 from src.wyrit.ledger import append_record, open_ledger
@@ -302,6 +302,12 @@ X-Desktop = { secret = "current" }
         })
         for key in ("attention", "servers", "last_runs"):
             self.assertEqual(data[key], [])
+
+    def test_cli_status_reports_health_for_this_config(self):
+        status, response, _ = self.request("/api/cli-status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response), {"config": config_identity(self.path), "healthy": 0})
+        self.assertEqual(self.request("/api/cli-status", host="example.org")[0], 403)
 
     def test_runs_filters_use_full_ledger_and_advance_cursor(self):
         ledger_path = self.directory / "runs.jsonl"
