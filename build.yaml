@@ -111,7 +111,8 @@
     "complete": 20,
     "shell": 21,
     "managed": 29,
-    "credentials": 26
+    "credentials": 26,
+    "installable": 31
   },
   "checkpoints": {
     "before_phases": [
@@ -123,7 +124,8 @@
       20,
       22,
       23,
-      26
+      26,
+      31
     ],
     "mvp_completion": 7
   },
@@ -533,6 +535,40 @@
           "package-lock.json",
           "docs/QUICKSTART.md",
           "README.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 30,
+      "name": "The wyrit command",
+      "prompt": "prompts/phases/phase-30-wyrit-command.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "pyproject.toml",
+          "docs/HANDOFF_PHASE_{phase}.md",
+          "wyrit.example.toml"
+        ]
+      }
+    },
+    {
+      "number": 31,
+      "name": "One command to install",
+      "prompt": "prompts/phases/phase-31-npx-installer.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "pyproject.toml",
+          "docs/HANDOFF_PHASE_{phase}.md",
+          "package.json",
+          "bin/",
+          "scripts/verify_install.sh",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/RELEASING.md"
         ],
         "merge_policy": "human"
       }

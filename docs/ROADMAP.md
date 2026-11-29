@@ -54,10 +54,14 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    Pair with MCPxy from the console and prove reads, denied writes and credential isolation with a saved report.
 29. Runs page and finish
    Filterable runs, an accessibility and dark-theme pass across every page, and updated docs.
+30. The wyrit command
+   One `wyrit` command: setup, console, mcp, status, update, doctor, credentials and uninstall, with the config kept outside the install.
+31. One command to install
+   `npx github:jej2k5/wyrit` installs Wyrit from GitHub through uv, writes the config, offers to add it to the MCP clients it finds, and opens the console.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
-The build stops for operator approval before phases 0, 6, 7, 13, 18, 20, 22, 23, 26.
+The build stops for operator approval before phases 0, 6, 7, 13, 18, 20, 22, 23, 26, 31.
 The mvp milestone is phase 7.
 The real-work milestone is phase 11.
 The console milestone is phase 13.
@@ -70,6 +74,7 @@ The complete milestone is phase 20.
 The shell milestone is phase 21.
 The credentials milestone is phase 26.
 The managed milestone is phase 29.
+The installable milestone is phase 31.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -79,3 +84,6 @@ Before phase 22, the operator: Open the new console against a real MCP server; c
 Before phase 23, the operator: On a Mac, run scripts/verify_credentials.sh; it must round-trip a throwaway credential through the real Keychain and report pass (and through libsecret on a Linux desktop if one is available). Windows stays unverified on a real host.
 Before phase 26, the operator: Run the manual check from the phase 24 and 25 handoffs for any cloud, Vault or 1Password store you will use; the rest stay offline-tested.
 After phase 29, the operator: Store a real credential, pair with a running MCPxy and run the live check from the console; review and approve one recipe; sign off the console.
+Decided 2026-11-29: install from the GitHub repository only, nothing published to npm or PyPI. One command, `npx github:jej2k5/wyrit`; npx is the front door and uv does the install. MCP clients run the installed `wyrit`, never npx.
+Before phase 31, the operator: Install phase 30 from the local checkout with `uv tool install`; run `wyrit setup --print`, `wyrit doctor` and `wyrit status`; register one MCP client for real and confirm it starts Wyrit.
+After phase 31, the operator: Push the phase branch and run `npx github:jej2k5/wyrit#<branch>` from a fresh terminal (or a temporary HOME); it must install, set up and open the console; then merge.
