@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
+from http.client import HTTPResponse
 from io import StringIO
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -19,10 +21,13 @@ from src.wyrit.app_tools import app_inventories, import_app_tools, select_app
 from src.wyrit.cli import main as cli
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.configuration import Configuration
+from src.wyrit.console.__main__ import ConsoleServer
 from src.wyrit.host_config import _names_credential, load_config
 from src.wyrit.invocation import CallError
 from src.wyrit.mcp_server import create_server
 from src.wyrit.worklet_skills import skill_text
+from test_console import MemorySocket
+from test_live_sessions import FIXTURE
 
 
 class CredentialNameTests(unittest.TestCase):
@@ -65,6 +70,128 @@ class AppToolsTests(unittest.TestCase):
 
     def load(self, app):
         return import_app_tools(load_config(self.config), app, self.cwd)
+
+    def test_console_status_and_app_read_policy(self):
+        fake_token = "ghp_" + "x" * 36
+        fixture = self.home / "fake.py"
+        fixture.write_text(FIXTURE.replace('"conflict", "unknown")', '"conflict", "unknown", "inspect", "list_items")'))
+        app_path = self.claude / ".claude.json"
+        self.write_json(app_path, {"mcpServers": {
+            "rea": {"command": sys.executable, "args": ["-c", "import time; time.sleep(60)"]},
+            "debate-relay": {"command": sys.executable, "args": [
+                str(fixture), str(self.home / "pid"), str(self.home / "calls"),
+            ]},
+            "buildctl-discover": {"command": sys.executable, "args": [
+                "-c", "import sys; print('failed ' + 'ghp_' + 'x' * 36, file=sys.stderr); sys.exit(23)",
+            ]},
+        }})
+        original_app = app_path.read_bytes()
+        console_host = self.enterContext(configured_host(self.config))
+        with patch.object(ConsoleServer, "server_bind"), patch.object(ConsoleServer, "server_activate"):
+            server = self.enterContext(ConsoleServer(self.config, console_host, 4790))
+        server.server_port = 4790
+
+        def request(path, payload=None):
+            method = "POST" if payload else "GET"
+            headers = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1:4790"]
+            body = json.dumps(payload).encode() if payload else b""
+            if body:
+                headers.extend(("Content-Type: application/json", f"X-Wyrit-Token: {server.change_token}",
+                                f"Content-Length: {len(body)}"))
+            wire = "\r\n".join([*headers, "", ""]).encode() + body
+            socket = MemorySocket(wire)
+            server.finish_request(socket, ("127.0.0.1", 60000))
+            response = HTTPResponse(MemorySocket(socket.output.getvalue()))
+            response.begin()
+            return response
+
+        def get(path):
+            with request(path) as reply:
+                body = reply.read().decode()
+                self.assertEqual(reply.status, 200, body)
+                self.assertNotIn(fake_token, body)
+                return json.loads(body)
+
+        def report(command):
+            with (redirect_stdout(StringIO()) as output,
+                  patch("src.wyrit.cli.node_checks", return_value=[]),
+                  patch("src.wyrit.cli.http.client.HTTPConnection") as connection):
+                connection.return_value.getresponse.side_effect = lambda: request("/api/cli-status")
+                cli([command, "--config", str(self.config), "--port", "4790"])
+            result = output.getvalue()
+            self.assertNotIn(fake_token, result)
+            return result
+
+        state = get("/api/state")
+        self.assertEqual({row["health"] for row in state["app_servers"]}, {"not_used"})
+        self.assertIn("rea from Claude Code: not used yet", report("status"))
+        self.assertEqual(get("/api/overview")["headlines"]["not_used"], 3)
+
+        app_host = self.enterContext(configured_host(self.config))
+        app_host.app_context = (self.config, "claude-code", self.cwd, None)
+        app_host.reload(self.config)
+        deadline = time.monotonic() + 8
+        while True:
+            state = get("/api/state")
+            rows = {row["name"]: row for row in state["app_servers"]}
+            if all(row["reason"] for row in (rows["rea"], rows["buildctl-discover"])):
+                break
+            self.assertLess(time.monotonic(), deadline, rows)
+            time.sleep(0.03)
+        self.assertIn("timed out after 5 seconds", rows["rea"]["reason"])
+        self.assertEqual(rows["buildctl-discover"]["reason"], "Server exited with code 23. Stderr was redacted")
+        self.assertEqual(rows["debate-relay"]["health"], "connected")
+        overview = get("/api/overview")
+        self.assertEqual(overview["headlines"]["connected"], 1)
+        self.assertEqual(overview["headlines"]["exposed"], 6)
+        self.assertEqual(overview["headlines"]["total"], 3)
+        output = report("status")
+        self.assertIn("3 servers: 0 in wyrit.toml, 3 from Claude Code", output)
+        self.assertIn("debate-relay from Claude Code: connected", output)
+        self.assertIn("rea from Claude Code:", output)
+        self.assertIn("Server exited with code 23. Stderr was redacted", output)
+        self.assertIn("Check whether the server answers MCP initialization", report("doctor"))
+
+        def call(tool):
+            return app_host.dispatch(f"debate-relay.{tool}", {}, deadline=time.monotonic() + 3)
+
+        self.assertIn("pid", call("original"))
+        for tool in ("unknown", "change", "conflict"):
+            with self.assertRaises(CallError) as failure:
+                call(tool)
+            self.assertEqual(failure.exception.code, "DENIED")
+        with request("/api/config", {"action": "app_tools_read", "name": "debate-relay",
+                                     "source": "Claude Code", "tools": ["unknown"],
+                                     "revision": state["revision"]}) as reply:
+            self.assertEqual(reply.status, 200, reply.read())
+        self.assertEqual(app_path.read_bytes(), original_app)
+        self.assertEqual(tomllib.loads(self.config.read_text()), {
+            "ledger_path": "runs.jsonl",
+            "app_tools": {"policy": {"debate-relay": {"tools": {"unknown": {"classification": "read"}}}}},
+        })
+        with request("/api/config", {"action": "app_tools_read", "name": "debate-relay",
+                                     "source": "Claude Code", "tools": ["inspect", "list_items"],
+                                     "revision": get("/api/state")["revision"]}) as reply:
+            self.assertEqual(reply.status, 200, reply.read())
+        self.assertEqual(app_path.read_bytes(), original_app)
+        app_host.reload(self.config)
+        while "debate-relay.unknown" not in app_host.ids:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.03)
+        for name in ("unknown", "inspect", "list_items"):
+            self.assertIn("pid", call(name))
+        with self.assertRaises(CallError) as failure:
+            call("change")
+        self.assertEqual(failure.exception.code, "DENIED")
+        self.write_json(app_path, {"mcpServers": {"rea": {"command": sys.executable}}})
+        state = get("/api/state")
+        self.assertEqual([(row["name"], row["health"]) for row in state["app_servers"]], [("rea", "not_used")])
+        self.assertEqual({(row["server"], row["tool"], row["classification"])
+                          for row in state["unused_app_policy"]},
+                         {("debate-relay", name, "read") for name in ("unknown", "inspect", "list_items")})
+        for path in self.home.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(fake_token.encode(), path.read_bytes(), str(path))
 
     def test_claude_scopes_skips_and_control(self):
         entry = {"command": "example"}

@@ -85,7 +85,7 @@ async function refresh() {
     return;
   }
   state = await request("/api/state");
-  setNavCount("server-count", state.servers.length);
+  setNavCount("server-count", state.servers.length + (state.app_servers?.length ?? 0));
   renderHealth();
   if (page === "servers") renderServers();
   else {
@@ -247,6 +247,7 @@ const healthStates = {
   pending: ["◐", "Pending reload", "warn"],
   down: ["×", "Down", "error"],
   disabled: ["–", "Disabled", "denied"],
+  not_used: ["–", "Not used yet", "muted"],
 };
 
 function health(status, count) {
@@ -261,9 +262,12 @@ function health(status, count) {
 
 function renderHealth() {
   const counts = {};
-  for (const server of state.servers) counts[server.health] = (counts[server.health] || 0) + 1;
+  for (const server of [...state.servers, ...(state.app_servers ?? [])]) {
+    counts[server.health] = (counts[server.health] || 0) + 1;
+  }
   document.getElementById("health").replaceChildren(
-    ...Object.keys(healthStates).map(status => health(status, counts[status] || 0))
+    ...Object.keys(healthStates).filter(status => status !== "not_used" || counts.not_used)
+      .map(status => health(status, counts[status] ?? (counts.not_used ? undefined : 0)))
   );
 }
 
@@ -271,7 +275,7 @@ function renderServers() {
   const rows = state.servers.map(server => {
     const connection = node("div");
     connection.append(health(server.health));
-    if (server.reason) connection.append(node("div", server.reason + ". Check the endpoint or executable.", "prose"));
+    if (server.reason) connection.append(node("div", server.reason, "prose"));
     const credentials = node("div");
     for (const row of server.credentials) {
       const link = node("a", (row.store ?? "Environment") + " · " + row.state);
@@ -296,9 +300,46 @@ function renderServers() {
   for (const server of state.app_servers ?? []) {
     const name = node("div", server.name);
     name.append(node("div", "from " + server.source, "muted"));
-    const tools = server.tools.map(tool => tool.name + (tool.classification === "write" ? " (write denied)" : ""));
-    rows.push([name, health(server.health), server.credentials_in_app ? "Set in " + server.source : "—",
-      tools.join(", ") || "—", "Writes denied. Change this server in " + server.source + "."]);
+    const connection = node("div");
+    connection.append(health(server.health));
+    if (server.reason) connection.append(node("div", server.reason, "prose"));
+    const tools = node("div");
+    const actions = node("div");
+    const markRead = names => change({action: "app_tools_read", name: server.name,
+      source: server.source, tools: names});
+    const selected = new Set();
+    const bulk = button("Mark the selected tools read-only", () => markRead([...selected]));
+    bulk.disabled = true;
+    let selectable = false;
+    for (const tool of server.tools) {
+      const row = node("div");
+      const label = node("label");
+      const canMark = tool.classification === "write" && !tool.destructive && !tool.marked_read;
+      if (canMark) {
+        selectable = true;
+        const checkbox = node("input");
+        checkbox.type = "checkbox";
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) selected.add(tool.name);
+          else selected.delete(tool.name);
+          bulk.disabled = selected.size === 0;
+        });
+        label.append(checkbox);
+      }
+      const description = tool.classification === "read" ? "read-only" :
+        tool.marked_read && !tool.destructive ? "read-only after the app loads the change" : "write denied";
+      label.append(node("span", tool.name + " (" + description + ")"));
+      row.append(label);
+      if (canMark) row.append(button("Mark read-only", () => markRead([tool.name])));
+      tools.append(row);
+    }
+    if (selectable) actions.append(bulk);
+    if (!server.tools.length) tools.textContent = "—";
+    rows.push([name, connection, server.credentials_in_app ? "Set in " + server.source : "—", tools, actions]);
+  }
+  for (const policy of state.unused_app_policy ?? []) {
+    rows.push([policy.server, "Unused policy", "—",
+      policy.tool + (policy.classification === "read" ? " (read-only)" : " (write denied)"), "—"]);
   }
   document.getElementById("server-list").replaceChildren(
     table(["Server", "Health", "Credential", "Tools", "Actions"], rows, "No downstream servers configured.")
@@ -1073,8 +1114,8 @@ function renderMonitoring(data, requestedPaused, force) {
   if (data.health_record_error) attention.append(node("span", "Some health records could not be written.", "warn"));
   status.replaceChildren(
     attention,
-    strip.refs.length ? sources(strip.refs, strip.connected + " connected · " +
-      strip.exposed + " exposed capabilities") : node("span", "0 connected · 0 exposed capabilities"),
+    strip.refs.length ? sources(strip.refs, serverHealthSummary(strip)) :
+      node("span", serverHealthSummary(strip)),
     strip.run_refs.length ? sources(strip.run_refs, strip.runs + " runs in the last hour") :
       node("span", "0 runs in the last hour"),
   );
@@ -1213,13 +1254,19 @@ function runLink(label, filters, accessibleName) {
   return link;
 }
 
+function serverHealthSummary(counts) {
+  if (counts.not_used && counts.not_used === counts.total) return "Not used yet";
+  return counts.connected + " connected · " + (counts.exposed ?? 0) + " exposed capabilities" +
+    (counts.not_used ? " · " + counts.not_used + " not used yet" : "");
+}
+
 function renderOverview(data) {
   monitorEpoch = data.epoch;
   const values = data.headlines;
   setNavCount("attention-count", data.attention.length);
   setNavCount("server-count", values.total);
   const metrics = [
-    ["Servers connected", values.connected + " of " + values.total, {scope: "connected"}],
+    ["Server health", serverHealthSummary(values), {scope: "connected"}],
     ["Runs today", values.runs, {period: "today"}, values.success_rate == null ? "No completed runs today" :
       (values.success_rate * 100).toFixed(1) + "% succeeded"],
     ["Writes denied today", values.writes_denied, {period: "today", outcome: "WRITE_DENIED"}],
@@ -1271,6 +1318,8 @@ function renderOverview(data) {
   document.getElementById("overview-servers").replaceChildren(table(
     ["Server", "Transport and target", "Health", "Tools"],
     data.servers.map(server => {
+      if (server.source) return [server.name, server.source, health(server.health),
+        server.health === "not_used" ? "—" : server.tools];
       const target = node("div", server.transport === "http" ? "HTTP" : "Stdio");
       target.append(node("div", server.target, "mono"));
       return [server.name, target, health(server.health), server.tools];
@@ -1516,8 +1565,11 @@ setInterval(async () => {
   try {
     const next = await request("/api/state");
     if (busy || !editor.hidden || next.revision !== state.revision) return;
-    if (JSON.stringify(next.servers) === JSON.stringify(state.servers)) return;
+    if (JSON.stringify(next.servers) === JSON.stringify(state.servers)
+        && JSON.stringify(next.app_servers) === JSON.stringify(state.app_servers)
+        && JSON.stringify(next.unused_app_policy) === JSON.stringify(state.unused_app_policy)) return;
     state = next;
+    setNavCount("server-count", state.servers.length + (state.app_servers?.length ?? 0));
     renderHealth();
     if (page === "servers") renderServers();
     if (page === "capabilities") renderCatalog();

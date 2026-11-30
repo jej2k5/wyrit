@@ -1,6 +1,7 @@
 """Operator commands for installing, running, and diagnosing Wyrit."""
 
 import argparse
+from collections import Counter
 import http.client
 from importlib.metadata import PackageNotFoundError
 from importlib.resources import files
@@ -12,7 +13,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from .app_tools import APPS, app_inventories
+from .app_tools import APPS, app_inventories, app_server_rows
 from .cli_clients import CodexClient, OperatorError, clients
 from .host_config import ConfigError
 from .cli_install import (
@@ -96,16 +97,19 @@ def console_check(path, port):
         connection.request("GET", "/api/cli-status")
         response = connection.getresponse()
         if response.status == 200:
-            data = json.loads(response.read(4096))
+            data = json.loads(response.read(1024 * 1024))
             if isinstance(data, dict) and data.get("config") == config_identity(path):
                 healthy = data.get("healthy")
                 if type(healthy) is int and healthy >= 0:
-                    return healthy
+                    return data
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
         connection.close()
     return None
+
+
+SERVER_HEALTH_LABELS = {"not_used": "not used yet", "pending": "pending reload"}
 
 
 def status(args, *, doctor=False):
@@ -118,24 +122,56 @@ def status(args, *, doctor=False):
 
     config, message = config_check(args.config)
     checks.append((config is not None, message))
-    healthy = console_check(args.config, args.port)
+    console = console_check(args.config, args.port)
     if config is not None:
-        total = len(config.servers)
-        enabled = sum(server.enabled for server in config.servers)
-        if healthy is None and enabled:
-            checks.append((False, f"{total} servers configured. Health is unknown. Start wyrit console to check."))
+        inventories = app_inventories(args.config, config)
+        apps = app_server_rows(config, inventories)
+        native = console.get("servers") if console is not None else None
+        if native is None:
+            native = [{"name": server.name, "source": "wyrit.toml",
+                       "health": "unknown" if server.enabled else "disabled", "reason": None}
+                      for server in config.servers]
+        rows = [*native, *apps]
+        if rows:
+            sources = [f"{len(config.servers)} in wyrit.toml"]
+            sources.extend(f"{sum(row['source'] == source for row in apps)} from {source}"
+                           for source in dict.fromkeys(row["source"] for row in apps))
+            counts = Counter(row["health"] for row in rows)
+            health_summary = ", ".join(f"{count} {SERVER_HEALTH_LABELS.get(health, health)}"
+                                       for health, count in sorted(counts.items()))
+            checks.append((True, f"{len(rows)} servers: " + ", ".join(sources) + f". {health_summary}."))
         else:
-            healthy_count = healthy or 0
-            message = f"{total} servers configured. {healthy_count} healthy."
-            if healthy_count < enabled:
-                message += " Check server connections in the console."
-            checks.append((healthy_count >= enabled, message))
-        for inventory in app_inventories(args.config, config):
+            checks.append((True, "0 servers configured. 0 healthy."))
+        for row in rows:
+            health = row["health"]
+            source = row["source"]
+            label = f"{row['name']} in wyrit.toml" if source == "wyrit.toml" else f"{row['name']} from {source}"
+            status_label = SERVER_HEALTH_LABELS.get(health, health)
+            message = f"{label}: {status_label}."
+            reason = row["reason"]
+            if reason:
+                message += f" {reason}."
+            passed = health in {"connected", "disabled"}
+            if doctor and not passed:
+                if health == "not_used":
+                    message += f" Start a Wyrit session from {source}."
+                elif health == "pending":
+                    message += " Reload the configuration in the console."
+                elif health == "unknown":
+                    message += " Start wyrit console."
+                elif reason and "command was not found" in reason:
+                    message += " Check the server command on PATH."
+                elif reason and "timed out" in reason:
+                    message += " Check whether the server answers MCP initialization."
+                else:
+                    message += " Check the server's MCP settings."
+            checks.append((passed, message))
+        for inventory in inventories:
             checks.extend((True, line) for line in inventory["report"])
         checks.append(credential_check(config.credentials, probe=doctor))
     elif not doctor:
         checks.append((False, "Server health and the credential store are unknown until the config loads."))
-    checks.append((healthy is not None, "The console is running." if healthy is not None
+    checks.append((console is not None, "The console is running." if console is not None
                    else "The console is not running for this config. Start wyrit console."))
     detected = list(clients())
     if not detected:

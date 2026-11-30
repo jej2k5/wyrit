@@ -33,7 +33,16 @@ Claude Code contributes user servers, local servers for the working directory, a
 
 Wyrit reads app settings at startup and checks for changes when handling MCP messages. It supports stdio and Streamable HTTP with headers over HTTPS. It skips app-managed sign-in, app bundles, unsupported transports, its own registration, and invalid entries. App credentials stay in the app config and the trusted host uses them at runtime. Shell-style variable references such as `${VAR}` resolve from the Wyrit process environment.
 
-A server in `wyrit.toml` wins when names match. Writes are denied for imported servers. Set `enabled = false` in `[app_tools]` to turn off imports, or list server names in `exclude` to leave them out. After the app connects, `wyrit status` and `wyrit doctor` show the latest import report for each app.
+A server in `wyrit.toml` wins when names match. Writes are denied for imported servers. Set `enabled = false` in `[app_tools]` to turn off imports, or list server names in `exclude` to leave them out. `wyrit status` and `wyrit doctor` show each imported server's source and last reported health. Wyrit shows **Not used yet** until an app session loads the current app settings.
+
+Use the Servers page to mark an app tool read-only or add a setting to `wyrit.toml`:
+
+```toml
+[app_tools.policy."debate-relay".tools.debate_inbox]
+classification = "read"
+```
+
+A tool with `readOnlyHint: true` and no destructive hint is read-only by default. App tools marked destructive stay classified as writes. Wyrit keeps saved tool policy when an app server is removed.
 
 Wyrit treats all imported HTTP header values as secrets, including values from Codex's `bearer_token_env_var` and `env_http_headers`. For imported stdio servers, Wyrit protects values that match a credential pattern under any key. Add exact environment variable names to `[app_tools].secret_keys` to protect additional values.
 
@@ -78,6 +87,7 @@ The name rule protects values under `GITHUB_PAT`, `apiKey`, `APIKEY`, `CLIENTSEC
 | `worklets_path` | Worklets disabled |
 | `app_tools.enabled` | true |
 | `app_tools.exclude` | [] |
+| `app_tools.policy` | {} |
 | `app_tools.secret_keys` | [] |
 | `servers.NAME.args` | [] |
 | `servers.NAME.capabilities` | {} |

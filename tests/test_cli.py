@@ -473,7 +473,8 @@ else:
             code, output = self.invoke("status")
         self.assertEqual(code, 0)
         self.assertIn(self.info.label, output)
-        self.assertIn("0 servers configured. 0 healthy.", output)
+        self.assertIn("3 servers: 0 in wyrit.toml, 1 from Claude Code, 1 from Claude Desktop, 1 from Cursor", output)
+        self.assertIn("3 not used yet", output)
         self.assertIn("Wyrit is registered with Cursor.", output)
 
     def test_console_and_credentials_dispatch(self):

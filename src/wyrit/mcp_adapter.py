@@ -99,15 +99,18 @@ class MCPAdapter:
 
     @classmethod
     async def discover(cls, namespace, session, portal, *, exposed_tools, secrets, require_all,
-                       deny_writes=True, capability_policies=None, excluded_tools=(), credential_pattern=None):
+                       deny_writes=True, capability_policies=None, excluded_tools=(), credential_pattern=None,
+                       respect_destructive_hint=False):
         adapter = cls.__new__(cls)
         await adapter._discover(namespace, session, portal, 5.0, exposed_tools, secrets,
                                 deny_writes, capability_policies,
-                                require_all=require_all, excluded_tools=excluded_tools, credential_pattern=credential_pattern)
+                                require_all=require_all, excluded_tools=excluded_tools,
+                                credential_pattern=credential_pattern, respect_destructive_hint=respect_destructive_hint)
         return adapter
 
     async def _discover(self, namespace, session, portal, timeout, exposed_tools, secrets,
-                        deny_writes, capability_policies, *, require_all=True, excluded_tools=(), credential_pattern=None):
+                        deny_writes, capability_policies, *, require_all=True, excluded_tools=(), credential_pattern=None,
+                       respect_destructive_hint=False):
         _check_id(namespace)
         self._session = session
         self._portal = portal
@@ -137,7 +140,10 @@ class MCPAdapter:
                         continue
                     self._hidden.append(capability)
                     continue
-                self._add_tool(namespace, tool, policies.get(name, {}), deny_writes)
+                policy = policies.get(name, {})
+                if respect_destructive_hint and (tool.get("annotations") or {}).get("destructiveHint") is True:
+                    policy = {}
+                self._add_tool(namespace, tool, policy, deny_writes)
                 found.add(name)
             cursor = page.get("nextCursor")
             if cursor is None:

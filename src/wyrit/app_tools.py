@@ -180,7 +180,8 @@ def _convert(name, entry, config, app, home, codex_home):
     if contains_credential(table) or contains_credential(name):
         raise ValueError
     server = _server(name, dict(table, namespace=name.lower(), expose="all"), {}, set(), config.credentials)
-    return replace(server, source=APPS[app], env=tuple(env.items()), headers=tuple(headers.items())), None
+    return replace(server, source=APPS[app], env=tuple(env.items()), headers=tuple(headers.items()),
+                   capabilities=config.app_tools_policy.get(name, {})), None
 
 
 def select_app(explicit, client_name):
@@ -273,7 +274,7 @@ def _inventory_path(config_path, ledger_path, app):
     return sidecar(ledger_path, f".{identity}.{app or 'unknown'}.app-tools.json")
 
 
-def publish_app_inventory(config_path, ledger_path, app, report, servers):
+def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, servers):
     path = _inventory_path(config_path, ledger_path, app)
     temporary = None
     try:
@@ -281,7 +282,8 @@ def publish_app_inventory(config_path, ledger_path, app, report, servers):
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"report": report, "servers": servers}, stream)
+            json.dump({"report": report, "servers": servers, "cwd": str(cwd),
+                       "revision": revision}, stream)
         temporary.replace(path)
     except OSError:
         pass
@@ -300,13 +302,32 @@ def app_inventories(config_path, config):
         try:
             inventory = _read(path)
         except (OSError, ValueError, RecursionError):
-            continue
-        if (isinstance(inventory.get("report"), list)
+            inventory = {}
+        cwd = Path(inventory["cwd"]) if isinstance(inventory.get("cwd"), str) else Path.cwd()
+        revision = app_config_revision(config_path, app, cwd)[1:]
+        if (inventory.get("revision") == [list(item) if item else None for item in revision]
+                and isinstance(inventory.get("report"), list)
                 and all(isinstance(line, str) for line in inventory["report"])
                 and isinstance(inventory.get("servers"), list)):
             inventories.append(inventory)
+        elif app and config.app_tools_enabled:
+            # Inspect settings without opening downstream connections.
+            imported = import_app_tools(config, app, cwd)
+            rows = [{"name": server.name, "source": server.source, "health": "not_used",
+                     "reason": None, "tools": [], "exposed": 0,
+                     "credentials_in_app": bool(server.env or server.headers)}
+                    for server in imported.servers if server.source
+                    and not _contains_secret(server.name, imported.secrets)]
+            if rows:
+                inventories.append({"report": [], "servers": rows})
     if not config.app_tools_enabled:
         return [{"report": ["App tools are disabled in wyrit.toml.", *dict.fromkeys(
             line for inventory in inventories for line in inventory["report"] if line.startswith("Wyrit is using ")
         )], "servers": []}]
     return inventories
+
+
+def app_server_rows(config, inventories):
+    excluded = {*config.app_tools_exclude, *(server.name for server in config.servers)}
+    return [row for inventory in inventories for row in inventory["servers"]
+            if row["name"] not in excluded]

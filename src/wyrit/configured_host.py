@@ -7,16 +7,17 @@ from datetime import timedelta
 import logging
 from os import PathLike
 import subprocess
+import sys
 from sqlite3 import Error as StorageError
 from threading import Lock
 import time
 from uuid import uuid4
 
-from .app_tools import import_app_tools, publish_app_inventory
+from .app_tools import app_config_revision, import_app_tools, publish_app_inventory
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, contains_credential, sidecar
-from .recordings import Recordings, review_recording
+from .recordings import Recordings, redact, review_recording
 from .credentials import REMOTE_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
 from .credentials import cloud
 from .host_config import ConfigError, ServerConfig, load_config, validate_config
@@ -210,25 +211,148 @@ class _Connection:
         raise CallError("OUTCOME_UNKNOWN", audit_reason="CONNECTION_DROP")
 
 
+STARTUP_TIMEOUT = 5
+STDERR_LIMIT = 8192
+
+
+class _ServerExit(Exception):
+    def __init__(self, code, stderr):
+        super().__init__(code)
+        self.code = code
+        self.stderr = stderr
+
+
+@asynccontextmanager
+async def _stdio_streams(server):
+    import anyio
+    from anyio.streams.text import TextReceiveStream
+    from mcp import types
+    from mcp.client.stdio import get_default_environment
+    from mcp.shared.message import SessionMessage
+
+    command = server.command
+    options = {}
+    if sys.platform == "win32":
+        from mcp.client.stdio.win32 import get_windows_executable_command
+        command = get_windows_executable_command(command)
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    process = await anyio.open_process(
+        [command, *server.args], env={**get_default_environment(), **dict(server.env)}, **options,
+    )
+    incoming, read = anyio.create_memory_object_stream(0)
+    write, outgoing = anyio.create_memory_object_stream(0)
+    stderr = bytearray()
+    stderr_done = anyio.Event()
+
+    async def read_stderr():
+        # Keep draining after the limit so a noisy server cannot block on stderr.
+        try:
+            async for chunk in process.stderr:
+                stderr.extend(chunk[:STDERR_LIMIT + 1 - len(stderr)])
+        finally:
+            stderr_done.set()
+
+    async def read_stdout():
+        async with incoming:
+            buffer = ""
+            async for chunk in TextReceiveStream(process.stdout):
+                lines = (buffer + chunk).split("\n")
+                buffer = lines.pop()
+                for line in lines:
+                    try:
+                        message = SessionMessage(types.JSONRPCMessage.model_validate_json(line))
+                    except ValueError as error:
+                        message = error
+                    await incoming.send(message)
+
+    async def write_stdin():
+        async with outgoing:
+            try:
+                async for message in outgoing:
+                    wire = message.message.model_dump_json(by_alias=True, exclude_none=True)
+                    await process.stdin.send((wire + "\n").encode())
+            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                # EOF on stdout or the startup deadline ends the session.
+                pass
+
+    async def report_exit():
+        with anyio.move_on_after(0.1):
+            await process.wait()
+            await stderr_done.wait()
+        if process.returncode is not None:
+            excerpt = (stderr.decode(errors="replace")
+                       if stderr_done.is_set() and len(stderr) <= STDERR_LIMIT else "")
+            raise _ServerExit(process.returncode, excerpt)
+
+    try:
+        async with read, write, anyio.create_task_group() as tasks:
+            tasks.start_soon(read_stderr)
+            tasks.start_soon(read_stdout)
+            tasks.start_soon(write_stdin)
+            try:
+                yield read, write
+            except Exception:
+                await report_exit()
+                raise
+            else:
+                await report_exit()
+            finally:
+                tasks.cancel_scope.cancel()
+    finally:
+        with anyio.CancelScope(shield=True):
+            try:
+                if process.returncode is None:
+                    process.terminate()
+            except ProcessLookupError:
+                pass
+            with anyio.move_on_after(0.5) as grace:
+                await process.wait()
+            if grace.cancel_called:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await process.aclose()
+
+
+def _connection_reason(error, secrets, fallback):
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    if isinstance(error, _ServerExit):
+        reason = f"Server exited with code {error.code}"
+        excerpt = redact(error.stderr, secrets)[0]
+        if excerpt is None:
+            return reason + ". Stderr was redacted"
+        excerpt = " ".join("".join(char if char.isprintable() else " " for char in excerpt).split())
+        excerpt = redact(excerpt, secrets)[0]
+        if excerpt is None:
+            return reason + ". Stderr was redacted"
+        if excerpt:
+            return reason + ". Stderr said " + excerpt[:240]
+        return reason
+    if isinstance(error, FileNotFoundError):
+        return "Server command was not found"
+    if isinstance(error, PermissionError):
+        return "Server command could not be run. Permission denied"
+    if isinstance(error, TimeoutError) and not fallback.startswith("Downstream session lost"):
+        return f"Server startup timed out after {STARTUP_TIMEOUT:g} seconds"
+    return fallback
+
+
 @asynccontextmanager
 async def _session(server):
     import anyio
     from mcp import ClientSession
-    from mcp.client.stdio import StdioServerParameters, stdio_client
 
-    if server.transport == "stdio":
-        transport = stdio_client(
-            StdioServerParameters(command=server.command, args=list(server.args), env=dict(server.env) or None),
-            errlog=subprocess.DEVNULL,
-        )
-    else:
-        transport = _http_streams(server)
+    deadline = anyio.current_time() + STARTUP_TIMEOUT
+    transport = _stdio_streams(server) if server.transport == "stdio" else _http_streams(server)
     async with transport as (read, write):
         connection = _Connection(read)
+        connection.startup_deadline = deadline
         async with ClientSession(connection, write, message_handler=connection.incoming) as session:
             connection.session = session
             try:
-                with anyio.fail_after(5):
+                with anyio.fail_after(max(0, deadline - anyio.current_time())):
                     await connection.request(session.initialize)
                 yield connection
             finally:
@@ -272,6 +396,7 @@ class ConfiguredHost:
         self.app_context = None
         self.app_tools_notice = None
         self._app_tools_report = ()
+        self._app_revision = None
         self._closed = False
         self._budgets = RunBudgets()
         self._ledger_path = None
@@ -345,34 +470,43 @@ class ConfiguredHost:
     def _publish_app_inventory(self):
         if self.app_context is None:
             return
-        path, app, _, _ = self.app_context
+        path, app, cwd, _ = self.app_context
         rows = []
         for name, slot in self._servers.items():
             source = slot.config.source
             if not source or _contains_secret(name, self._secrets) or contains_credential(name):
                 continue
-            tools = [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification}
+            tools = [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification,
+                      "destructive": (cap.adapter_metadata.get("annotations") or {}).get("destructiveHint") is True}
                      for cap in self._safe_capabilities(slot.discovered)
                      if not contains_credential(cap.adapter_metadata["tool_name"])]
             rows.append({"name": name, "source": source, "health": slot.health.status,
                          "reason": slot.health.reason, "credentials_in_app": bool(slot.config.env or slot.config.headers),
-                         "tools": tools})
-        publish_app_inventory(path, self._ledger_path, app, self._app_tools_report, rows)
+                         "tools": tools,
+                         "exposed": len(self._safe_capabilities(slot.known.values())) if slot.adapter else 0})
+        publish_app_inventory(path, self._ledger_path, app, cwd, self._app_revision,
+                              self._app_tools_report, rows)
 
     async def _refresh(self, slot, connection, ready, connection_secrets):
         import anyio
         from mcp import types
 
         server = slot.config
+        first = True
         while not connection.closed:
             connection.changed = anyio.Event()
-            adapter = await MCPAdapter.discover(
-                server.namespace, connection, self._portal, exposed_tools=server.selected_tools,
-                excluded_tools=server.exclude,
-                secrets=lambda: connection_secrets | self._secrets, require_all=slot.known is None,
-                deny_writes=server.deny_writes, capability_policies=server.capabilities,
-                credential_pattern=contains_credential if server.source else None,
-            )
+            timeout = (max(0, connection.startup_deadline - anyio.current_time())
+                       if first else None)
+            with anyio.fail_after(timeout):
+                adapter = await MCPAdapter.discover(
+                    server.namespace, connection, self._portal, exposed_tools=server.selected_tools,
+                    excluded_tools=server.exclude,
+                    secrets=lambda: connection_secrets | self._secrets, require_all=slot.known is None,
+                    deny_writes=server.deny_writes, capability_policies=server.capabilities,
+                    credential_pattern=contains_credential if server.source else None,
+                    respect_destructive_hint=bool(server.source),
+                )
+            first = False
             if connection.closed:
                 break
             self._update(slot, "connected", adapter=adapter)
@@ -428,7 +562,7 @@ class ConfiguredHost:
         with _private_transport() if slot.config.headers or slot.config.env else nullcontext():
             server, secrets = await _resolve_headers(slot.config, slot.credentials)
             slot.active_secrets = secrets
-            reason = "Downstream connection failed"
+            reason = "Server handshake failed"
             try:
                 async with _session(server) as connection:
                     reason = "Downstream tool discovery failed"
@@ -437,9 +571,11 @@ class ConfiguredHost:
                     finally:
                         if slot.health.status == "connected":
                             reason = "Downstream session lost or tool refresh failed"
-                        self._update(slot, "down", reason)
-            except Exception:
-                pass
+            except Exception as error:
+                detail = _connection_reason(error, secrets | self._secrets, reason)
+                if detail != reason and reason.startswith("Downstream session lost"):
+                    detail = "Downstream session lost. " + detail
+                reason = detail
             finally:
                 slot.active_secrets = frozenset()
             return reason
@@ -450,7 +586,8 @@ class ConfiguredHost:
             if isinstance(config, (str, PathLike)):
                 config = load_config(config)
             if self.app_context is not None:
-                _, app, cwd, notice = self.app_context
+                path, app, cwd, notice = self.app_context
+                revision = app_config_revision(path, app, cwd)[1:]
                 config = import_app_tools(config, app, cwd, notice)
             validate_config(config)
             if self._closed:
@@ -479,6 +616,8 @@ class ConfiguredHost:
                 self._env_secrets = config.secrets
                 self.app_tools_notice = config.app_tools_notice
                 self._app_tools_report = config.app_tools_report
+                if self.app_context is not None:
+                    self._app_revision = revision
                 if self._worklets.directory != config.worklets_path:
                     self._worklets = Worklets(config.worklets_path)
                 self._budgets = config.budgets()

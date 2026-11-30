@@ -55,7 +55,7 @@ def config_rows():
             "credentials": "{}", "app_tools": "{}",
             config.LEGACY_WORKLETS_KEY: "Unset. Deprecated alias for worklets_path",
         }),
-        ("app_tools.", config.APP_TOOLS_KEYS, {"enabled": True, "exclude": [], "secret_keys": []}),
+        ("app_tools.", config.APP_TOOLS_KEYS, {"enabled": True, "exclude": [], "policy": {}, "secret_keys": []}),
         ("servers.NAME.", config.SERVER_KEYS | set().union(*config.TRANSPORT_KEYS.values()), {
             **defaults(config.ServerConfig), "expose": required, "command": "Required for stdio",
             "url": "Required for HTTP", "headers": {},

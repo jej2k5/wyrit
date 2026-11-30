@@ -16,6 +16,7 @@ from sqlite3 import Error as StorageError
 from urllib.parse import parse_qs
 import webbrowser
 
+from ..app_tools import app_inventories, app_server_rows
 from ..capture import DEFAULT_SOURCE_SECONDS, CaptureStore, contains_credential
 from ..configured_host import configured_host
 from ..host_config import ConfigError, load_config
@@ -138,11 +139,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif self.path == FONT:
             self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
         elif self.path == "/api/cli-status":
-            host = self.server.configuration.host
-            self.reply(200, {
-                "config": config_identity(self.server.configuration.path),
-                "healthy": sum(item.status == "connected" for item in host.health.values()),
-            })
+            self.run_configuration(self.cli_status)
         elif self.path == "/api/overview":
             self.run_configuration(self.overview_state)
         elif self.path == "/api/worklets":
@@ -160,12 +157,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 self.reply(404, {"error": "Open the console Overview."})
 
+    def cli_status(self):
+        configuration = self.server.configuration
+        config = load_config(configuration.path, resolve_environment=False)
+        inventory = configuration.host.inventory()
+        rows = []
+        for server in config.servers:
+            health, _ = inventory.get(server.name, (None, ()))
+            rows.append({"name": server.name, "source": "wyrit.toml",
+                         "health": health.status if health else ("pending" if server.enabled else "disabled"),
+                         "reason": health.reason if health else None})
+        return {"config": config_identity(configuration.path),
+                "healthy": sum(row["health"] == "connected" for row in rows),
+                **({"servers": rows} if rows else {})}
+
     def overview_state(self):
         configuration = self.server.configuration
         config = load_config(configuration.path, resolve_environment=False)
         configuration.secrets.update(config.secrets)
         _, credentials = configuration.credentials.rows(configuration.credentials.context())
-        result = overview(self.server.monitoring(), configuration.host, config, now=time.time())
+        app_servers = app_server_rows(config, app_inventories(configuration.path, config))
+        result = overview(self.server.monitoring(), configuration.host, config, now=time.time(),
+                          app_servers=app_servers)
         enabled = {server.name for server in config.servers if server.enabled}
         for row in credentials:
             servers = sorted({use["server"] for use in row["uses"]} & enabled)
@@ -230,8 +243,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if filters.get("period") not in (None, "today", "hour"):
             raise ConfigError("Choose today or the last hour for the run period.")
         scope, = query.get("scope", [""])
+        config_path = self.server.configuration.path
+        config = load_config(config_path, resolve_environment=False)
+        apps = app_server_rows(config, app_inventories(config_path, config))
         if filters.get("server") or scope == "connected":
-            config = load_config(self.server.configuration.path, resolve_environment=False)
             history = monitor.health.poll()
             names = defaultdict(set)
             for server in config.servers:
@@ -247,6 +262,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 active = active_health(history, host.monitor_id)
                 filters["servers"] = {server.name for server in config.servers if server.enabled
                                       and active.get(server.name, {}).get("record", {}).get("status") == "connected"}
+                filters["servers"].update(row["name"] for row in apps if row["health"] == "connected")
         if scope == "review":
             filters["worklets"] = {worklet["name"] for worklet in host.worklets() if worklet["state"] in REVIEW_STATES}
         elif scope not in ("", "connected"):
@@ -260,6 +276,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         now = time.time()
         snapshot = monitor.snapshot(host.monitor_id, window, int(cursor), "" if feed_reset else epoch,
                                     paused=paused, filters=filters, now=now)
+        health = snapshot["health"]
+        connected_apps = [row for row in apps if row["health"] == "connected"]
+        health["connected"] += len(connected_apps)
+        health["exposed"] += sum(row.get("exposed", 0) for row in connected_apps)
+        health["not_used"] = sum(row["health"] == "not_used" for row in apps)
+        health["total"] = len(config.servers) + len(apps)
         snapshot.update(feed_reset=feed_reset, scope_revision=scope_revision)
         policies = sorted(store.source_policies().items())
         payload_policies = sorted(store.policies().items())

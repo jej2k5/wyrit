@@ -201,6 +201,6 @@ class HostConfigTests(unittest.TestCase):
                     self.assertEqual(host.ids, ())
                     self.assertEqual(host.health["remote"].status, "down")
                     _, unavailable = host.search("remote")
-                    self.assertEqual(unavailable[0]["reason"], "Downstream connection failed")
+                    self.assertEqual(unavailable[0]["reason"], "Server handshake failed")
                     self.assertNotIn(SECRET, json.dumps(unavailable))
                     self.assertEqual(requests, [(f"/{path}", "initialize", "Bearer " + SECRET)])
