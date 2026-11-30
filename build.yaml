@@ -117,7 +117,8 @@
     "recorded": 34,
     "documented": 37,
     "codex": 39,
-    "linux-docker": 41
+    "linux-docker": 41,
+    "py311": 42
   },
   "checkpoints": {
     "before_phases": [
@@ -741,6 +742,20 @@
           "scripts/docker-seccomp-profile.py",
           "tests/",
           "docs/LINUX.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 42,
+      "name": "Works on Python 3.11",
+      "prompt": "prompts/phases/phase-42-python-311.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "examples/container/Dockerfile",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
