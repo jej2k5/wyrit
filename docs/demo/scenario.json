@@ -1,0 +1,35 @@
+{
+  "title": "Wyrit console tour",
+  "steps": [
+    {
+      "name": "Check the overview",
+      "open": "/",
+      "expect": "Needs you",
+      "hold": 2
+    },
+    {
+      "name": "Filter to the archive failure",
+      "open": "/runs?outcome=FAILED&capability=tickets.fetch-archive",
+      "expect": "fetch-archive",
+      "hold": 2
+    },
+    {
+      "name": "Inspect the failure code",
+      "click": "fetch-archive",
+      "expect": "TOOL_ERROR",
+      "hold": 2
+    },
+    {
+      "name": "Review the recorded worklet",
+      "open": "/worklets#worklet-harbor-ticket-triage",
+      "expect": "Dropped",
+      "hold": 2
+    },
+    {
+      "name": "Check the credential reference",
+      "open": "/credentials",
+      "expect": "harbor-reference",
+      "hold": 2
+    }
+  ]
+}

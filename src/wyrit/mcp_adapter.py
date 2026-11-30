@@ -5,14 +5,6 @@ import binascii
 import re
 import time
 
-from anyio import fail_after
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import ValidationError
-from mcp import types
-from mcp.shared.exceptions import McpError
-from referencing import Registry
-from referencing.exceptions import Unresolvable
-
 from .capabilities import Capability, _check_id, _check_json
 from .invocation import ECHO_CAPABILITY, MESSAGE_BYTES, CallError, _check_value, encode
 
@@ -65,6 +57,9 @@ def _contains_secret(value, secrets):
 
 
 def _validator(schema):
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+
     if not isinstance(schema, (dict, bool)):
         raise ValueError("MCP schemas must be JSON objects or booleans")
     if isinstance(schema, dict) and schema.get("$schema", _SCHEMA_DIALECT) != _SCHEMA_DIALECT:
@@ -198,6 +193,9 @@ class MCPAdapter:
         return _contains_secret(value, self._secrets())
 
     async def _send(self, method, params, deadline, admit=None):
+        from anyio import fail_after
+        from mcp import types
+
         # Use the SDK for framing and correlation, keeping content policy here.
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -222,6 +220,10 @@ class MCPAdapter:
 
     def dispatch(self, capability_id, args, *, deadline, admit=None):
         """Invoke a capability after the run boundary has checked its grant."""
+        from jsonschema.exceptions import ValidationError
+        from mcp.shared.exceptions import McpError
+        from referencing.exceptions import Unresolvable
+
         try:
             capability, name, inputs, outputs, deny_writes = self._tools[capability_id]
         except KeyError:
@@ -304,6 +306,8 @@ def _adapt(response, outputs):
                 raise ValueError("Invalid MCP resource link")
             unsupported_content = True
         elif kind == "resource":
+            from mcp import types
+
             types.EmbeddedResource.model_validate(block)
             unsupported_content = True
         else:

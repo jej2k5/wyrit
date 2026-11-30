@@ -172,6 +172,23 @@ class Recordings(CaptureStore):
                 result.append({"id": session, "recording": active[0] if active else None})
             return result
 
+    def finished(self, secrets=()):
+        now = self.clock()
+        with self._database() as db:
+            if db is None or not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'recordings'").fetchone():
+                return []
+            rows = db.execute("""SELECT r.id, r.name, r.started, s.until, r.closed
+                    FROM recordings r LEFT JOIN recording_sessions s ON r.session = s.id
+                    WHERE r.expires > ? ORDER BY r.started DESC, r.rowid DESC""", (now,))
+            result = []
+            for recording, name, started, until, closed in rows:
+                if self._closure(db, recording, started, until, closed, now)[0] is not None:
+                    result.append({"id": recording, "name": redact(name, secrets)[0]})
+                    if len(result) == 20:
+                        break
+            return result
+
     @retry_busy
     def start(self, session, name, goal, secrets=()):
         if (not all(isinstance(value, str) and 0 < len(value.strip()) <= 1000 for value in (name, goal))
@@ -451,8 +468,8 @@ def draft(recording):
             "incomplete": recording.get("incomplete", False), "missing_runs": recording.get("missing_runs", [])}
 
 
-def review_recording(recording, source):
-    remaining = Counter(scan(source, occurrences=True))
+def review_recording(recording, source, *, scanner=scan):
+    remaining = Counter(scanner(source, occurrences=True))
     reviewed = []
     for number, step in enumerate(recording["steps"], 1):
         matched = False

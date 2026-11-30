@@ -40,8 +40,9 @@ class ConsoleServer(ThreadingHTTPServer):
     daemon_threads = False
     allow_reuse_address = False
 
-    def __init__(self, path, host, port):
+    def __init__(self, path, host, port, *, demo=False):
         self.change_token = secrets.token_urlsafe(32)
+        self.demo = demo
         self.configuration = Configuration(path, host, self.change_token)
         self.monitor = None
         super().__init__(("127.0.0.1", port), ConsoleHandler)
@@ -277,7 +278,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             "source_overrides": sum(seconds != DEFAULT_SOURCE_SECONDS for _, (seconds, _) in policies),
             "payload_servers": len(payload_policies),
         }
-        snapshot["recording_sessions"] = Recordings(monitor.path).sessions()
+        recordings = Recordings(monitor.path)
+        snapshot["recording_sessions"] = recordings.sessions()
+        snapshot["finished_recordings"] = recordings.finished(
+            host.capture_secrets | self.server.configuration.secrets)
         snapshot["health_record_error"] = host.health_record_error
         return snapshot
 
@@ -335,6 +339,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             classes = {cap.id: cap.classification for cap, _ in configuration.host.catalog(None)}
             recording = store.select(ordered, secrets, classes=classes,
                                      capture_servers=self.server.capture_servers())
+        elif action == "read_recording":
+            recording = store.get(request.get("recording"), secrets)
         elif action == "start_recording":
             return store.start(request.get("session"), request.get("name"), request.get("goal"), secrets)
         elif action == "stop_recording":
@@ -375,7 +381,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError, TimeoutError):
             self.reply(400, {"error": "Send a JSON object within the request size limit."})
             return
-        if self.path == "/api/credentials":
+        if self.server.demo and self.path != "/api/config":
+            self.reply(403, {"error": "Credential and MCPxy changes are disabled in the demo."})
+        elif self.path == "/api/credentials":
             self.run_configuration(lambda: self.server.configuration.credentials.apply(request))
         elif self.path == "/api/mcpxy":
             self.run_configuration(lambda: self.server.configuration.mcpxy.apply(request))
@@ -384,7 +392,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def apply(self, request):
         action = request.get("action")
-        if action in ("record_selected", "start_recording", "stop_recording", "propose_recording"):
+        if action in ("record_selected", "start_recording", "stop_recording", "read_recording",
+                      "propose_recording"):
             return self.recording_action(action, request)
         if action == "save_captured_source":
             return self.save_captured_source(request)
@@ -416,6 +425,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 store.configure(key, request.get("seconds"))
             return {"message": "Capture settings saved."}
+        if self.server.demo:
+            raise ConfigError("Server and policy changes are disabled in the demo.")
         return self.server.configuration.apply(request)
 
     def run_configuration(self, operation):

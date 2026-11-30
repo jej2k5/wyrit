@@ -1,0 +1,26 @@
+{
+  "title": "Review and approve a worklet",
+  "steps": [
+    {
+      "name": "Open the pending worklet",
+      "open": "/worklets#worklet-harbor-ticket-triage",
+      "expect": "Recorded step 1",
+      "hold": 2
+    },
+    {
+      "name": "Enter an operator label",
+      "type": {
+        "target": "css:#worklet-harbor-ticket-triage input",
+        "text": "Demo Operator"
+      },
+      "expect": "Operator label",
+      "hold": 1
+    },
+    {
+      "name": "Approve and check the library",
+      "click": "Approve",
+      "expect": "Last review action approve by Demo Operator",
+      "hold": 3
+    }
+  ]
+}

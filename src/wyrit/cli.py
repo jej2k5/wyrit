@@ -294,13 +294,7 @@ def uninstall(args):
     print("Wyrit uninstalled.")
 
 
-def main(argv=None):
-    arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] == "credentials":
-        from .credentials.__main__ import main as credentials_main
-
-        return credentials_main(arguments[1:], default_config=default_config(), prog="wyrit credentials")
-
+def build_parser():
     parser = argparse.ArgumentParser(prog="wyrit")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("setup", "console", "mcp", "status", "update", "doctor", "credentials", "uninstall"):
@@ -318,10 +312,28 @@ def main(argv=None):
             command.add_argument("--ref")
         if name == "uninstall":
             command.add_argument("--purge", action="store_true")
+    demo = commands.add_parser("demo", help="Open the console with fictional data")
+    demo.add_argument("--port", type=console_port, default=4790)
+    demo.add_argument("--no-open", action="store_true")
+    return parser
+
+
+def main(argv=None):
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "credentials":
+        from .credentials.__main__ import main as credentials_main
+
+        return credentials_main(arguments[1:], default_config=default_config(), prog="wyrit credentials")
+
+    parser = build_parser()
     args = parser.parse_args(arguments)
     from .host_config import ConfigError
 
     try:
+        if args.command == "demo":
+            from .demo import demo
+
+            return demo(args)
         args.config = args.config.expanduser().resolve()
         if args.command == "mcp":
             from .mcp_server import main as mcp_main

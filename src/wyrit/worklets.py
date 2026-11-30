@@ -12,8 +12,6 @@ import stat
 import subprocess
 import tempfile
 
-from jsonschema.exceptions import SchemaError
-
 from .capabilities import _ID
 from .capture import contains_credential
 from .host_config import ConfigError
@@ -39,7 +37,16 @@ def capability_record(capability):
     return {"schema_digest": digest(capability.input_schema), "class": capability.classification}
 
 
-def _content(data, name, secrets):
+def _check_schema(schema):
+    from jsonschema.exceptions import SchemaError
+
+    try:
+        _validator(schema)
+    except SchemaError as error:
+        raise ValueError("Invalid worklet schema") from error
+
+
+def _content(data, name, secrets, check_schema):
     if (not isinstance(data, dict) or data.get("name") != name
             or not isinstance(data.get("description"), str) or not data["description"].strip()
             or not isinstance(data.get("source"), str) or not data["source"].strip()
@@ -52,7 +59,7 @@ def _content(data, name, secrets):
     _check_value(data)
     if contains_credential(data) or _contains_secret(data, secrets):
         raise ValueError("Worklet contains sensitive data")
-    _validator(data["input_schema"])
+    check_schema(data["input_schema"])
     for key, record in data["capabilities"].items():
         if (not _ID.fullmatch(key) or not isinstance(record, dict)
                 or record.keys() != {"class", "schema_digest"}
@@ -177,9 +184,11 @@ def _review_lines(raw):
 class Worklets:
     """Access the configured directory under the host's admission lock."""
 
-    def __init__(self, directory=None):
+    def __init__(self, directory=None, *, scanner=scan, check_schema=_check_schema):
         self.directory = directory
         self.reviewed = {}
+        self.scan = scanner
+        self.check_schema = check_schema
 
     def path(self, name):
         if not isinstance(name, str) or not _NAME.fullmatch(name):
@@ -203,7 +212,7 @@ class Worklets:
         name = path.stem
         try:
             raw, data = _read(path)
-            _content(data, name, secrets)
+            _content(data, name, secrets, self.check_schema)
             state, reason = _state(data, capabilities)
             if _approved(data):
                 self.reviewed[name] = raw
@@ -219,10 +228,10 @@ class Worklets:
                 if previous is None:
                     try:
                         prior_raw, prior_data = _read(path.with_suffix(".json.approved"))
-                        _content(prior_data, name, secrets)
+                        _content(prior_data, name, secrets, self.check_schema)
                         if _approved(prior_data):
                             previous = prior_raw
-                    except (OSError, ValueError, SchemaError, RecursionError):
+                    except (OSError, ValueError, RecursionError):
                         pass
                 if previous is not None:
                     diff = "\n".join(unified_diff(_review_lines(previous), _review_lines(raw),
@@ -232,7 +241,7 @@ class Worklets:
             return entry
         except FileNotFoundError:
             return None
-        except (OSError, ValueError, SchemaError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             return {"name": name, "state": "unapproved",
                     "reason": "Worklet file is invalid or contains sensitive data."}
 
@@ -258,10 +267,10 @@ class Worklets:
                 raise ConfigError("Enter a proposer's note of at most 2,000 characters.")
             data["proposal"]["proposer_note"] = proposer_note
         try:
-            _content(data, name, secrets)
-        except (ValueError, SchemaError, RecursionError):
+            _content(data, name, secrets, self.check_schema)
+        except (ValueError, RecursionError):
             raise ConfigError("Invalid worklet source, description or input schema.") from None
-        for key in scan(source):
+        for key in self.scan(source):
             if key not in capabilities:
                 raise ConfigError("A declared call targets an unavailable capability.")
             data["capabilities"][key] = capability_record(capabilities[key])
@@ -278,7 +287,7 @@ class Worklets:
     def change(self, action, name, revision, operator, capabilities, secrets):
         path = self.path(name)
         raw, data = _read(path)
-        _content(data, name, secrets)
+        _content(data, name, secrets, self.check_schema)
         if _review_revision(raw, data, capabilities) != revision:
             raise ConfigError("The worklet changed. Reload the page and review it again.")
         if action == "delete":
@@ -309,7 +318,7 @@ class Worklets:
             "action": action, "operator": operator, "revision": revision, "at": timestamp,
         }]
         if action == "approve":
-            if set(scan(data["source"])) != data["capabilities"].keys():
+            if set(self.scan(data["source"])) != data["capabilities"].keys():
                 raise ConfigError("Review the file and declare exactly the capabilities used by the source.")
             for key in data["capabilities"]:
                 if key not in capabilities:

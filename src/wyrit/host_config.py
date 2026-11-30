@@ -18,6 +18,24 @@ _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials"}
+SERVER_KEYS = {"namespace", "transport", "expose", "exclude", "limits", "deny_writes", "capabilities", "enabled"}
+TRANSPORT_KEYS = {"stdio": {"command", "args"}, "http": {"url", "headers"}}
+POLICY_KEYS = {"classification", "deny_writes"}
+CREDENTIAL_KEYS = {"default", "stores"}
+STORE_KEYS = {"type", "cache_seconds"}
+STORE_OPTIONS = {
+    "file": {"path"}, "env": {"prefix"}, "aws": {"region", "prefix"},
+    "gcp": {"project", "version"}, "azure": {"vault_url"},
+    "vault": {"address", "mount", "path", "field", "namespace",
+              "token_file", "role_id", "secret_id_file", "ca_bundle"},
+    "1password": {"vault", "field", "items", "service_account_token_file"},
+}
+REFERENCE_KEYS = {"secret", "store", "prefix", "field"}
+ENV_HEADER_KEYS = {"env", "prefix"}
+LEGACY_WORKLETS_KEY = "recipes_path"
+
+
 class ConfigError(ValueError):
     """An operator configuration error safe to report at startup."""
 
@@ -147,7 +165,7 @@ def _remote_options(kind, settings, location, directory):
 
 
 def _credentials(table, config_directory):
-    _keys(table, {"default", "stores"}, "credentials")
+    _keys(table, CREDENTIAL_KEYS, "credentials")
     stores = table.get("stores", {})
     if not isinstance(stores, dict):
         raise ConfigError("credentials.stores: expected a table")
@@ -156,20 +174,12 @@ def _credentials(table, config_directory):
         location = f"credentials.stores.{name!r}"
         if name == "auto" or not valid_name(name):
             raise ConfigError("credentials.stores: invalid store name")
-        common = {"type", "cache_seconds"}
-        cloud_options = {"aws": {"region", "prefix"}, "gcp": {"project", "version"}, "azure": {"vault_url"}}
-        options = {
-            "file": {"path"}, "env": {"prefix"}, **cloud_options,
-            "vault": {"address", "mount", "path", "field", "namespace",
-                      "token_file", "role_id", "secret_id_file", "ca_bundle"},
-            "1password": {"vault", "field", "items", "service_account_token_file"},
-        }
-        _keys(settings, common | set().union(*options.values()), location)
+        _keys(settings, STORE_KEYS | set().union(*STORE_OPTIONS.values()), location)
         kind = settings.get("type")
         kinds = DESKTOP_TYPES + SERVER_TYPES + REMOTE_TYPES
         if kind not in kinds:
             raise ConfigError(f"{location}.type: expected one of {', '.join(kinds)}")
-        _keys(settings, common | options.get(kind, set()), location)
+        _keys(settings, STORE_KEYS | STORE_OPTIONS.get(kind, set()), location)
         region = settings.get("region")
         project = settings.get("project")
         version = settings.get("version", "latest")
@@ -240,13 +250,13 @@ def _headers(table, location, environ, secrets, credentials, *, enabled):
         if isinstance(reference, str):
             raise ConfigError(f"{header}: use a credential or environment reference for the header value")
         if isinstance(reference, dict) and "secret" in reference:
-            _keys(reference, {"secret", "store", "prefix", "field"}, header)
+            _keys(reference, REFERENCE_KEYS, header)
             selection = Reference(reference["secret"], reference.get("store"),
                                   reference.get("prefix", ""), reference.get("field"))
             _reference(selection, header, credentials)
             headers[name] = selection
             continue
-        _keys(reference, {"env", "prefix"}, header)
+        _keys(reference, ENV_HEADER_KEYS, header)
         env = reference.get("env")
         if not isinstance(env, str) or not _ENV_NAME.fullmatch(env):
             raise ConfigError(f"{header}.env: expected an environment variable name")
@@ -278,7 +288,7 @@ def _write_policy(table, location, expose):
                 or (expose is not None and name not in expose)):
             raise ConfigError(f"{location}.capabilities: expected an exposed MCP tool name")
         tool = f"{location}.capabilities.{name!r}"
-        _keys(policy, {"classification", "deny_writes"}, tool)
+        _keys(policy, POLICY_KEYS, tool)
         if "classification" in policy and policy["classification"] not in ("read", "write"):
             raise ConfigError(f"{tool}.classification: expected 'read' or 'write'")
         if "deny_writes" in policy and type(policy["deny_writes"]) is not bool:
@@ -291,11 +301,10 @@ def _write_policy(table, location, expose):
 
 def _server(name, table, environ, secrets, credentials, *, resolve_environment=None):
     location = f"servers.{name!r}"
-    common = {"namespace", "transport", "expose", "exclude", "limits", "deny_writes", "capabilities", "enabled"}
     enabled = table.get("enabled", True)
     if type(enabled) is not bool:
         raise ConfigError(f"{location}.enabled: expected a boolean")
-    _keys(table, common | {"command", "args", "url", "headers"}, location)
+    _keys(table, SERVER_KEYS | set().union(*TRANSPORT_KEYS.values()), location)
     limits = _limits(table.get("limits", {}), f"{location}.limits")
     namespace = table.get("namespace")
     if not isinstance(namespace, str) or not _ID.fullmatch(namespace):
@@ -320,7 +329,7 @@ def _server(name, table, environ, secrets, credentials, *, resolve_environment=N
         raise ConfigError(f"{location}.exclude: expected a list of unique tool names")
     policy = _write_policy(table, location, expose)
     if transport == "stdio":
-        _keys(table, common | {"command", "args"}, location)
+        _keys(table, SERVER_KEYS | TRANSPORT_KEYS["stdio"], location)
         command = table.get("command")
         if not isinstance(command, str) or not command.strip() or "\0" in command:
             raise ConfigError(f"{location}.command: expected a nonempty executable name")
@@ -330,7 +339,7 @@ def _server(name, table, environ, secrets, credentials, *, resolve_environment=N
         return ServerConfig(name, namespace, transport, expose, command=command,
                             args=tuple(args), limits=limits, enabled=enabled, exclude=tuple(exclude), **policy)
     if transport == "http":
-        _keys(table, common | {"url", "headers"}, location)
+        _keys(table, SERVER_KEYS | TRANSPORT_KEYS["http"], location)
         url = table.get("url")
         if not _valid_url(url):
             raise ConfigError(f"{location}.url: expected a valid HTTP(S) URL without userinfo or a fragment")
@@ -353,12 +362,12 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
         raise ConfigError("config: could not read the TOML file") from None
     except ValueError:
         raise ConfigError("config: invalid TOML") from None
-    if "recipes_path" in data:
+    if LEGACY_WORKLETS_KEY in data:
         if "worklets_path" in data:
             raise ConfigError("Use only worklets_path. Remove recipes_path from the config.")
         warnings.warn("The recipes_path key is now called worklets_path.", UserWarning)
-        data["worklets_path"] = data.pop("recipes_path")
-    _keys(data, {"servers", "limits", "ledger_path", "worklets_path", "credentials"}, "config")
+        data["worklets_path"] = data.pop(LEGACY_WORKLETS_KEY)
+    _keys(data, CONFIG_KEYS, "config")
     config_directory = Path(path).absolute().parent
     credentials = _credentials(data.get("credentials", {}), config_directory)
     limits = _limits(data.get("limits", {}), "config.limits")

@@ -12,13 +12,6 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-import anyio
-from anyio.from_thread import start_blocking_portal
-import httpx
-from mcp import ClientSession, types
-from mcp.client import streamable_http
-from mcp.client.stdio import StdioServerParameters, stdio_client
-
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, sidecar
@@ -75,6 +68,8 @@ def _uses_store(server):
 
 
 async def _resolve_headers(server, credentials):
+    import anyio
+
     if not _uses_store(server):
         return server, frozenset(value for _, value in server.headers)
 
@@ -109,6 +104,8 @@ class ConnectionTestError(RuntimeError):
 
 
 async def _check_http_response(response):
+    import httpx
+
     # HTTPX runs response hooks before either HTTPX or MCP can follow a redirect.
     if response.has_redirect_location:
         raise httpx.TransportError("Downstream HTTP redirects are disabled")
@@ -118,6 +115,10 @@ async def _check_http_response(response):
 
 @asynccontextmanager
 async def _http_streams(server):
+    import anyio
+    import httpx
+    from mcp.client import streamable_http
+
     async with httpx.AsyncClient(
         follow_redirects=False, trust_env=False, timeout=httpx.Timeout(30, read=300),
         event_hooks={"response": [_check_http_response]},
@@ -151,6 +152,8 @@ class _Connection:
     """Make EOF visible to the supervisor and outstanding requests."""
 
     def __init__(self, read):
+        import anyio
+
         self.read = read
         self.closed = False
         self.changed = anyio.Event()
@@ -178,6 +181,9 @@ class _Connection:
             scope.cancel()
 
     async def incoming(self, message):
+        import httpx
+        from mcp import types
+
         if isinstance(message, types.ServerNotification):
             if isinstance(message.root, types.ToolListChangedNotification):
                 self.changed.set()
@@ -188,6 +194,8 @@ class _Connection:
         return await self.request(self.session.send_request, *args)
 
     async def request(self, send, *args):
+        import anyio
+
         if self.closed:
             raise CallError("DISPATCH_UNAVAILABLE", dispatched=False)
         with anyio.CancelScope() as scope:
@@ -203,6 +211,10 @@ class _Connection:
 
 @asynccontextmanager
 async def _session(server):
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
     if server.transport == "stdio":
         transport = stdio_client(
             StdioServerParameters(command=server.command, args=list(server.args)),
@@ -325,6 +337,9 @@ class ConfiguredHost:
                 self._record_health(slot)
 
     async def _refresh(self, slot, connection, ready, connection_secrets):
+        import anyio
+        from mcp import types
+
         server = slot.config
         while not connection.closed:
             connection.changed = anyio.Event()
@@ -352,6 +367,8 @@ class ConfiguredHost:
                         )
 
     async def _supervise(self, slot, *, task_status):
+        import anyio
+
         ready = anyio.Event()
         with anyio.CancelScope() as scope:
             task_status.started((scope, ready))
@@ -472,6 +489,8 @@ class ConfiguredHost:
             }
 
     def test_connection(self, server, secrets, credentials=None):
+        import anyio
+
         credentials = replace(credentials) if credentials is not None else Credentials()
         credentials.reuse_remote_stores(Credentials())
 
@@ -566,6 +585,7 @@ class ConfiguredHost:
     def worklets(self, allowed=None, *, details=False):
         with self._lock:
             capabilities = self._worklet_capabilities(self._routes(), allowed)
+            scanner = self._worklets.scan
             entries = self._worklets.entries(capabilities, self._secrets, details=details)
             path, secrets = self._ledger_path, self._secrets
         if details:
@@ -576,7 +596,7 @@ class ConfiguredHost:
                     try:
                         data = Recordings(path).get(recording, secrets)
                         entry["missing_recording_runs"] = data["missing_runs"]
-                        entry["recording_steps"] = review_recording(data, entry["source"])
+                        entry["recording_steps"] = review_recording(data, entry["source"], scanner=scanner)
                     except ConfigError as error:
                         entry["recording_message"] = str(error)
         return entries
@@ -701,6 +721,9 @@ class ConfiguredHost:
 
 @contextmanager
 def configured_host(config):
+    import anyio
+    from anyio.from_thread import start_blocking_portal
+
     with start_blocking_portal() as portal:
         host = ConfiguredHost(portal)
 

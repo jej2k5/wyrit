@@ -1,0 +1,23 @@
+{
+  "title": "Open a finished recording and its draft",
+  "steps": [
+    {
+      "name": "Open Runs",
+      "open": "/runs",
+      "expect": "Harbor ticket triage",
+      "hold": 2
+    },
+    {
+      "name": "Open the finished recording",
+      "click": "Open recording",
+      "expect": "Worklet draft",
+      "hold": 2
+    },
+    {
+      "name": "Read the steps and draft",
+      "click": "Recording and draft details",
+      "expect": "dropped_steps",
+      "hold": 3
+    }
+  ]
+}

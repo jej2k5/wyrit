@@ -106,7 +106,7 @@ class CredentialTests(unittest.TestCase):
                 raise StopSupervision
 
         with patch.object(host, "_connect", connect), patch.object(host, "_update"), \
-                patch("src.wyrit.configured_host.anyio.sleep", side_effect=sleep):
+                patch("anyio.sleep", side_effect=sleep):
             async def supervise():
                 await host._supervise(slot, task_status=Mock())
 

@@ -779,7 +779,8 @@ function showRecording({recording, draft}) {
   const data = node("details");
   data.append(node("summary", "Recording and draft details"),
     node("pre", JSON.stringify({recording, draft}, null, 2), "run-source"));
-  panel.replaceChildren(node("h3", "Worklet draft"), node("p", "Recording ID " + recording.id, "mono"),
+  panel.replaceChildren(node("h3", "Worklet draft"), node("p", recording.name),
+    node("p", "Recording ID " + recording.id, "mono"),
     data, saveSourceForm(draft.source, {action: "propose_recording", recording: recording.id}, close));
   if (recording.notice) panel.insertBefore(node("p", recording.notice), data);
   if (recording.incomplete) panel.insertBefore(node("p",
@@ -788,7 +789,7 @@ function showRecording({recording, draft}) {
 }
 
 let sessionList = "";
-function renderRecordingControls(sessions) {
+function renderRecordingControls(sessions, recordings) {
   const controls = document.getElementById("recording-controls");
   const submit = async (action, parameters) => {
     try {
@@ -799,7 +800,7 @@ function renderRecordingControls(sessions) {
       message(error.message, "monitor-message");
     }
   };
-  const signature = JSON.stringify(sessions);
+  const signature = JSON.stringify([sessions, recordings]);
   if (controls.childElementCount && signature === sessionList) return;
   sessionList = signature;
   const choose = node("select");
@@ -824,6 +825,18 @@ function renderRecordingControls(sessions) {
     button("Start recording", () => submit("start_recording", {
       session: choose.value, name: name.value, goal: goal.value,
     })), button("Stop recording", () => submit("stop_recording", {session: choose.value})));
+  if (recordings.length) {
+    const finished = node("select");
+    finished.setAttribute("aria-label", "Finished recordings");
+    for (const recording of recordings) {
+      const option = node("option", recording.name);
+      option.value = recording.id;
+      finished.append(option);
+    }
+    controls.append(finished, button("Open recording", () => submit("read_recording", {
+      recording: finished.value,
+    })));
+  }
 }
 
 function runCard(row, preview) {
@@ -950,7 +963,7 @@ function renderMonitoring(data, requestedPaused, force) {
     sourceRevision = data.source_revision;
   }
   monitorEpoch = data.epoch;
-  renderRecordingControls(data.recording_sessions ?? []);
+  renderRecordingControls(data.recording_sessions ?? [], data.finished_recordings ?? []);
   if (!feedPaused && !requestedPaused) {
     scopeRevision = data.scope_revision;
     feed.querySelector(".empty-feed")?.remove();

@@ -69,10 +69,9 @@ class WorkletNamingTests(unittest.TestCase):
         allowed = {
             "src/wyrit/console/__main__.py": {'if page_path == "/recipes":'},
             "src/wyrit/host_config.py": {
-                'if "recipes_path" in data:',
+                'LEGACY_WORKLETS_KEY = "recipes_path"',
                 'raise ConfigError("Use only worklets_path. Remove recipes_path from the config.")',
                 'warnings.warn("The recipes_path key is now called worklets_path.", UserWarning)',
-                'data["worklets_path"] = data.pop("recipes_path")',
             },
             "src/wyrit/ledger.py": {
                 'if "recipe" in record:',
