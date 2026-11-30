@@ -68,6 +68,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    A busy store or a recording that closed itself never loses work silently; agents can read a recording back.
 36. Documentation and demos
    `wyrit demo` shows the real console on fictional data, and the docs take a new person from install to a first approved worklet.
+37. A demo worth filming
+   The demo runs where the recorder films it, every tour step works, and recordings and drafts read like a product, not raw data.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -87,7 +89,7 @@ The managed milestone is phase 29.
 The installable milestone is phase 31.
 The worklets milestone is phase 33.
 The recorded milestone is phase 34.
-The documented milestone is phase 36.
+The documented milestone is phase 37.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -104,4 +106,5 @@ Found 2026-11-29: the after-phase-31 check failed. The one-liner installed Wyrit
 Decided 2026-11-29: agents and the operator can record a series of runs and turn it into a worklet; Wyrit drafts without a model, the agent generalizes through two shipped skills, the operator approves (phase 34).
 After phase 34, the operator: Push the phase branch and run `npx github:jej2k5/wyrit#<branch> --ref <branch> --print --no-open`; setup must finish and print each client's registration; open the console and check the Worklets page; record a two-run task with Claude Code, make the worklet and approve it; then merge and push main.
 Done 2026-11-30: phase 34 merged and pushed after the one-liner passed from its branch (setup finished; the live recording check with Claude Code is still to do). Decided 2026-11-30: fix phase 34's two medium recording findings and phase 33's leftover `recipe` ledger field (phase 35), then documentation and a runnable, filmable demo (phase 36).
-After phase 36, the operator: Run `wyrit demo` and look at every page; film the three scenarios with buildctl's recorder and add the GIFs to `docs/media/`; read the README, Quickstart and Console guide start to finish as a new user; then merge and push main.
+Found 2026-11-30: filming phase 36's demo failed (it needed a home folder), one tour step never showed its code, and the recording view was raw JSON. Phase 37 fixes that.
+After phase 37, the operator: Run `wyrit demo` and look at every page; film the three scenarios with buildctl's recorder and add the GIFs to `docs/media/`; read the README, Quickstart and Console guide start to finish as a new user; then merge and push main.

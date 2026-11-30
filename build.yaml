@@ -115,7 +115,7 @@
     "installable": 31,
     "worklets": 33,
     "recorded": 34,
-    "documented": 36
+    "documented": 37
   },
   "checkpoints": {
     "before_phases": [
@@ -659,6 +659,21 @@
           "docs/DESIGN_PRINCIPLES.md",
           "docs/EMBEDDING.md",
           "docs/RELEASING.md",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 37,
+      "name": "A demo worth filming",
+      "prompt": "prompts/phases/phase-37-demo-ready.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "scripts/demo.py",
           "docs/demo/",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
