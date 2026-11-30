@@ -119,7 +119,7 @@
     "codex": 39,
     "linux-docker": 41,
     "py311": 42,
-    "app-tools": 45
+    "app-tools": 46
   },
   "checkpoints": {
     "before_phases": [
@@ -803,6 +803,20 @@
           "src/",
           "tests/",
           "docs/REFERENCE.md",
+          "docs/CONSOLE.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 46,
+      "name": "Don't show health from a host that has stopped",
+      "prompt": "prompts/phases/phase-46-stale-app-health.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
           "docs/CONSOLE.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
