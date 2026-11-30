@@ -114,7 +114,8 @@
     "credentials": 26,
     "installable": 31,
     "worklets": 33,
-    "recorded": 34
+    "recorded": 34,
+    "documented": 36
   },
   "checkpoints": {
     "before_phases": [
@@ -623,6 +624,63 @@
         ],
         "merge_policy": "human"
       }
+    },
+    {
+      "number": 35,
+      "name": "Recordings that never lose work",
+      "prompt": "prompts/phases/phase-35-recording-fixes.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "bench/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ]
+      }
+    },
+    {
+      "number": 36,
+      "name": "Documentation and demos",
+      "prompt": "prompts/phases/phase-36-docs-and-demos.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "scripts/demo.py",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/CONSOLE.md",
+          "docs/WORKLETS.md",
+          "docs/CREDENTIALS.md",
+          "docs/REFERENCE.md",
+          "docs/SECURITY_MODEL.md",
+          "docs/EXECUTION_SEMANTICS.md",
+          "docs/REFERENCE_ARCHITECTURE.md",
+          "docs/DESIGN_PRINCIPLES.md",
+          "docs/EMBEDDING.md",
+          "docs/RELEASING.md",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
     }
-  ]
+  ],
+  "demo": {
+    "command": [
+      "{python}",
+      "-S",
+      "scripts/demo.py",
+      "--port",
+      "{port}",
+      "--no-open"
+    ],
+    "ready_pattern": "(http://127\\.0\\.0\\.1:\\d+/\\S*)",
+    "scenario": "docs/demo/scenario.json",
+    "timeout_seconds": 60,
+    "viewport": [
+      1440,
+      900
+    ]
+  }
 }
