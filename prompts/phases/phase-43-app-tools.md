@@ -52,6 +52,22 @@ Values in an app server's `env` or headers are often tokens.
 - Apply the same redaction and credential-pattern checks as existing secrets.
 - The guest never sees any of it.
 
+## A skill that says when to use Wyrit
+
+The app still shows its tools directly, so the agent needs a clear rule for when to go through Wyrit instead. Ship a third skill beside `record-a-worklet` and `make-a-worklet`.
+
+- **Location:** `src/wyrit/skills/use-wyrit/SKILL.md`, in Agent Skills format. Its front-matter description is what makes the agent load it: "Use when a job needs more than a few tool calls, loops over a list, or combines tools from more than one server."
+- **What the body tells the agent, in plain instructions:**
+  - **Use Wyrit for:** jobs of more than about three tool calls, anything over a list ("all open issues", "every account"), anything that combines two servers, and any change, so it is checked against the write policy and recorded.
+  - **Go direct for:** a single quick lookup.
+  - **Look for an approved worklet first,** and run it by name if one fits.
+  - **Otherwise, work in two steps:** use `search` to find the tools, then write one `execute` script for the whole job.
+  - **Suggest recording** when the job looks like it will come back, using the `record-a-worklet` skill.
+  - **Never put a credential** in a script.
+- **Prompt:** serve it as the MCP prompt `use_wyrit` too.
+- **Install:** `wyrit setup` installs it for Claude Code and Codex the same way as the other two skills: ask first, `--yes`, `--print`, and a second run does nothing. Status, doctor, update and uninstall cover it.
+- **Wyrit's tool description:** sharpen the `execute` description to match, saying it is for multi-step, list and cross-server jobs.
+
 ## Control
 
 `wyrit.toml` gets an optional table:
@@ -94,6 +110,7 @@ Use fake app config files in a temporary HOME, `CODEX_HOME` and `CLAUDE_CONFIG_D
 - **Setup:** it adds `--tools-from` to an earlier Wyrit entry and is otherwise a no-op the second time.
 - **Control:** `[app_tools] enabled = false` and `exclude` work.
 - **Reload:** it picks up a server added to the app's file.
+- **The `use-wyrit` skill:** it parses (front matter with `name` and `description`), matches the `use_wyrit` MCP prompt, and installs, updates and uninstalls like the other two skills.
 - **Existing tests:** every one still passes.
 
 Produce the phase handoff, with the operator's live check:
@@ -102,5 +119,6 @@ Produce the phase handoff, with the operator's live check:
 2. Restart the apps.
 3. In Claude Code, ask for a small job across two tools from a server Claude Code already has, through Wyrit.
 4. Confirm the run in the console's Runs page.
+5. Give Claude Code a job over 20 items without mentioning Wyrit, and check in Runs whether it went through Wyrit. Then try `/use-wyrit` and check that it always does.
 
 **Test secrets (operator note, 2026-11-23):** buildctl refuses any changed file containing a credential-shaped literal (`ghp_…`, `sk-…`, JWT-shaped strings, or `token = "<long literal>"`-style assignments), even a fake one, and fails the phase. Build fake secrets at runtime instead, for example `FAKE_TOKEN = "ghp_" + "x" * 36`, and assert on that variable; never write the assembled value into a source, fixture or snapshot file.
