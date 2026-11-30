@@ -117,7 +117,7 @@
     "recorded": 34,
     "documented": 37,
     "codex": 39,
-    "linux-docker": 40
+    "linux-docker": 41
   },
   "checkpoints": {
     "before_phases": [
@@ -725,6 +725,22 @@
           "docs/LINUX.md",
           "docs/QUICKSTART.md",
           "docs/RELEASING.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 41,
+      "name": "The narrow seccomp profile that works",
+      "prompt": "prompts/phases/phase-41-narrow-seccomp.md",
+      "acceptance": {
+        "allowed_paths": [
+          "examples/container/",
+          "scripts/verify-linux-container.sh",
+          "scripts/docker-seccomp-profile.py",
+          "tests/",
+          "docs/LINUX.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"

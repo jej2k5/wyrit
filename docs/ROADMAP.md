@@ -76,6 +76,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    Uninstall never gets stuck on a missing client program, and setup and status agree about Codex's skills.
 40. Linux, verified in Docker
    The container image runs every test, a narrow seccomp profile replaces "unconfined", and the docs say exactly what is verified on Linux and what is not.
+41. The narrow seccomp profile that works
+   The shipped profile adds the four calls bubblewrap also needs (mount, umount2, pivot_root, sethostname), so the narrow verification passes unchanged.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -97,7 +99,7 @@ The worklets milestone is phase 33.
 The recorded milestone is phase 34.
 The documented milestone is phase 37.
 The codex milestone is phase 39.
-The linux-docker milestone is phase 40.
+The linux-docker milestone is phase 41.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -122,3 +124,5 @@ Done 2026-11-30: phase 38 merged through pull request #3. Decided 2026-11-30: fi
 After phase 39, the operator: Push the phase branch and open a pull request; run `wyrit setup` for real, register Codex and confirm it lists Wyrit's tools; merge the pull request.
 Found 2026-11-30: on Docker Desktop (kernel 6.12, arm64) the Linux sandbox and all six containment probes pass inside a container with `seccomp=unconfined` and `systempaths=unconfined`; Docker defaults refuse; the stock image is missing files later tests read. Phase 40 makes that repeatable with a narrow profile and documents it. A plain Linux host stays unverified.
 After phase 40, the operator: Fetch Docker's default seccomp profile, build the narrow profile, and run the narrow verification on Docker Desktop; it must pass with no `unconfined` seccomp. Then push and open a pull request.
+Found 2026-11-30: phase 40's narrow profile fails ("Failed to make / slave"). With mount, umount2, pivot_root and sethostname added to Docker 29.1.2's default, the full Linux verification passes in Docker (222 tests, all six probes) with no seccomp=unconfined. Phase 41 ships that profile.
+After phase 41, the operator: Run `scripts/verify-linux-container.sh --narrow <Docker default profile>` unchanged; it must pass. Then push phases 40 and 41.
