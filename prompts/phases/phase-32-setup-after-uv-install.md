@@ -1,0 +1,16 @@
+# Phase 32: Setup works after a real install
+
+The one-line installer from phase 31 installs Wyrit, then stops. A real run on 2026-11-29 (`npx github:jej2k5/wyrit#build/phase-31 --ref build/phase-31 --print --no-open`, uv 0.11.7 on macOS) installed the `wyrit` command at `~/.local/bin/wyrit`, then the hand-off to `wyrit setup` printed "Wyrit is running from a cache. Use uv tool install and run the installed wyrit command." Running the installed `wyrit setup` by hand prints the same thing.
+
+The cause is in `wyrit setup` (`src/wyrit/cli.py`): it refuses when any folder above the resolved `wyrit` executable holds a `CACHEDIR.TAG` file. uv writes `CACHEDIR.TAG` into every environment it creates, including the tool environment `uv tool install` makes (`~/.local/share/uv/tools/wyrit/CACHEDIR.TAG`). So the check refuses exactly the install it was meant to allow, and every person who runs the one-liner hits it. The offline tests missed it because the fake `uv` never writes that file.
+
+Fix it:
+
+- **What to refuse:** a `wyrit` that would vanish, so an MCP client would later launch a path that no longer exists. That means a path inside npm's npx cache (a `_npx` folder under the npm cache; `npm config get cache` when npm is available, else the usual `~/.npm` and `%LOCALAPPDATA%\npm-cache`) or inside uv's cache (`UV_CACHE_DIR`, else `uv cache dir` when uv is on PATH, else the documented defaults such as `~/.cache/uv` and `%LOCALAPPDATA%\uv\cache`), which is where `uvx` runs tools from. Do not use `CACHEDIR.TAG` as the signal. A `uv tool install` environment and its `~/.local/bin` link must pass.
+- **The message:** when it refuses, say which cache the command is in and what to run instead (`uv tool install git+https://github.com/jej2k5/wyrit`, then `wyrit setup`), in plain words.
+- **`wyrit doctor` and `wyrit status`:** if either reports on the install location, use the same rule, so they never call a real install a cache.
+- Change nothing else about setup.
+
+Tests (offline, no network): make the fake install match a real one. Build a temporary uv tool layout with `CACHEDIR.TAG` at the environment root, a `bin/wyrit` inside it, and a `~/.local/bin/wyrit` symlink to it (skip the symlink case with a clear message where symlinks aren't allowed). Assert `wyrit setup --print` succeeds there and prints the registration for each fake client, using the link's absolute path. Assert it refuses, with the plain message, for a `wyrit` inside a fake npx cache and inside a fake `UV_CACHE_DIR`. Update the phase 31 installer test's fake `uv` so the environment it creates also writes `CACHEDIR.TAG`, and assert the shim's hand-off to `wyrit setup` succeeds. Produce the phase handoff, including the exact command the operator re-runs: `npx github:jej2k5/wyrit#<branch> --ref <branch> --print --no-open`.
+
+**Test secrets (operator note, 2026-11-23):** buildctl refuses any changed file containing a credential-shaped literal (`ghp_…`, `sk-…`, JWT-shaped strings, or `token = "<long literal>"`-style assignments), even a fake one, and fails the phase. Build fake secrets at runtime instead, for example `FAKE_TOKEN = "ghp_" + "x" * 36`, and assert on that variable; never write the assembled value into a source, fixture or snapshot file.

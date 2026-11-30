@@ -58,6 +58,12 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    One `wyrit` command: setup, console, mcp, status, update, doctor, credentials and uninstall, with the config kept outside the install.
 31. One command to install
    `npx github:jej2k5/wyrit` installs Wyrit from GitHub through uv, writes the config, offers to add it to the MCP clients it finds, and opens the console.
+32. Setup works after a real install
+   `wyrit setup` stops mistaking a real `uv tool install` for a cache, so the one-liner finishes.
+33. Recipes become Worklets
+   The same reviewed scripts under a new name, everywhere a person or an agent sees it; old configs and stored worklets keep working.
+34. Record a series of actions as a worklet
+   Record several runs, get a drafted script, and let an agent turn it into a worklet with two shipped skills; the operator still approves.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -75,6 +81,8 @@ The shell milestone is phase 21.
 The credentials milestone is phase 26.
 The managed milestone is phase 29.
 The installable milestone is phase 31.
+The worklets milestone is phase 33.
+The recorded milestone is phase 34.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -87,3 +95,6 @@ After phase 29, the operator: Store a real credential, pair with a running MCPxy
 Decided 2026-11-29: install from the GitHub repository only, nothing published to npm or PyPI. One command, `npx github:jej2k5/wyrit`; npx is the front door and uv does the install. MCP clients run the installed `wyrit`, never npx.
 Before phase 31, the operator: Install phase 30 from the local checkout with `uv tool install`; run `wyrit setup --print`, `wyrit doctor` and `wyrit status`; register one MCP client for real and confirm it starts Wyrit.
 After phase 31, the operator: Push the phase branch and run `npx github:jej2k5/wyrit#<branch>` from a fresh terminal (or a temporary HOME); it must install, set up and open the console; then merge.
+Found 2026-11-29: the after-phase-31 check failed. The one-liner installed Wyrit, then `wyrit setup` refused it as "running from a cache", because uv writes `CACHEDIR.TAG` into every tool environment. Phase 32 fixes that. Decided 2026-11-29: Recipes are renamed Worklets (phase 33); the history above keeps the old name.
+Decided 2026-11-29: agents and the operator can record a series of runs and turn it into a worklet; Wyrit drafts without a model, the agent generalizes through two shipped skills, the operator approves (phase 34).
+After phase 34, the operator: Push the phase branch and run `npx github:jej2k5/wyrit#<branch> --ref <branch> --print --no-open`; setup must finish and print each client's registration; open the console and check the Worklets page; record a two-run task with Claude Code, make the worklet and approve it; then merge and push main.

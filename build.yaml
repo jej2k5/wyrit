@@ -112,7 +112,9 @@
     "shell": 21,
     "managed": 29,
     "credentials": 26,
-    "installable": 31
+    "installable": 31,
+    "worklets": 33,
+    "recorded": 34
   },
   "checkpoints": {
     "before_phases": [
@@ -569,6 +571,55 @@
           "README.md",
           "docs/QUICKSTART.md",
           "docs/RELEASING.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 32,
+      "name": "Setup works after a real install",
+      "prompt": "prompts/phases/phase-32-setup-after-uv-install.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "bin/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ]
+      }
+    },
+    {
+      "number": 33,
+      "name": "Recipes become Worklets",
+      "prompt": "prompts/phases/phase-33-worklets.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "bench/",
+          "examples/",
+          "pyproject.toml",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/EMBEDDING.md",
+          "wyrit.example.toml",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ]
+      }
+    },
+    {
+      "number": 34,
+      "name": "Record a series of actions as a worklet",
+      "prompt": "prompts/phases/phase-34-record-a-worklet.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "pyproject.toml",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/WORKLETS.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
       }
