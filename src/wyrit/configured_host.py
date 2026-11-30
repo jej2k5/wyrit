@@ -13,7 +13,8 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-from .app_tools import app_config_revision, import_app_tools, publish_app_inventory
+from .app_tools import (APP_HEARTBEAT_INTERVAL, app_config_revision, import_app_tools,
+                        publish_app_inventory)
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, contains_credential, sidecar
@@ -397,6 +398,8 @@ class ConfiguredHost:
         self.app_tools_notice = None
         self._app_tools_report = ()
         self._app_revision = None
+        self._inventory_context = None
+        self._app_heartbeat = None
         self._closed = False
         self._budgets = RunBudgets()
         self._ledger_path = None
@@ -467,25 +470,36 @@ class ConfiguredHost:
                 if slot.config.source:
                     self._publish_app_inventory()
 
-    def _publish_app_inventory(self):
-        if self.app_context is None:
+    def _publish_app_inventory(self, *, stopped=False):
+        if self._inventory_context is None:
             return
-        path, app, cwd, _ = self.app_context
+        path, app, cwd, _ = self._inventory_context
         rows = []
         for name, slot in self._servers.items():
             source = slot.config.source
             if not source or _contains_secret(name, self._secrets) or contains_credential(name):
                 continue
-            tools = [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification,
+            tools = [] if stopped else [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification,
                       "destructive": (cap.adapter_metadata.get("annotations") or {}).get("destructiveHint") is True}
                      for cap in self._safe_capabilities(slot.discovered)
                      if not contains_credential(cap.adapter_metadata["tool_name"])]
-            rows.append({"name": name, "source": source, "health": slot.health.status,
-                         "reason": slot.health.reason, "credentials_in_app": bool(slot.config.env or slot.config.headers),
-                         "tools": tools,
-                         "exposed": len(self._safe_capabilities(slot.known.values())) if slot.adapter else 0})
+            exposed = len(self._safe_capabilities(slot.known.values())) if slot.adapter and not stopped else 0
+            rows.append({"name": name, "source": source, "health": "not_running" if stopped else slot.health.status,
+                         "reason": None if stopped else slot.health.reason,
+                         "credentials_in_app": bool(slot.config.env or slot.config.headers),
+                         "tools": tools, "exposed": exposed})
         publish_app_inventory(path, self._ledger_path, app, cwd, self._app_revision,
-                              self._app_tools_report, rows)
+                              self._app_tools_report, rows, host_id=self.monitor_id, stopped=stopped)
+
+    async def _heartbeat_app_inventory(self):
+        import anyio
+
+        while True:
+            await anyio.sleep(APP_HEARTBEAT_INTERVAL)
+            with self._lock:
+                if self._closed:
+                    return
+                self._publish_app_inventory()
 
     async def _refresh(self, slot, connection, ready, connection_secrets):
         import anyio
@@ -585,8 +599,9 @@ class ConfiguredHost:
         with self._reload_lock:
             if isinstance(config, (str, PathLike)):
                 config = load_config(config)
-            if self.app_context is not None:
-                path, app, cwd, notice = self.app_context
+            app_context = self.app_context
+            if app_context is not None:
+                path, app, cwd, notice = app_context
                 revision = app_config_revision(path, app, cwd)[1:]
                 config = import_app_tools(config, app, cwd, notice)
             validate_config(config)
@@ -597,6 +612,11 @@ class ConfiguredHost:
             credentials.clear_remote_cache(refresh_credentials)
             self._credentials = credentials
             with self._lock:
+                if self._inventory_context is not None and (
+                    app_context is None or self._inventory_context[:2] != app_context[:2]
+                    or self._ledger_path != config.ledger_path
+                ):
+                    self._publish_app_inventory(stopped=True)
                 old = self._servers
                 new = {}
                 for server in config.servers:
@@ -616,7 +636,8 @@ class ConfiguredHost:
                 self._env_secrets = config.secrets
                 self.app_tools_notice = config.app_tools_notice
                 self._app_tools_report = config.app_tools_report
-                if self.app_context is not None:
+                self._inventory_context = app_context
+                if app_context is not None:
                     self._app_revision = revision
                 if self._worklets.directory != config.worklets_path:
                     self._worklets = Worklets(config.worklets_path)
@@ -632,6 +653,8 @@ class ConfiguredHost:
                     if moved:
                         slot.health_record = None
                     self._record_health(slot)
+            if app_context is not None and self._app_heartbeat is None:
+                self._app_heartbeat = self._portal.start_task_soon(self._heartbeat_app_inventory)
             self._stop(slot for name, slot in old.items() if new.get(name) is not slot)
             for store in retired_stores:
                 store.close()
@@ -698,8 +721,12 @@ class ConfiguredHost:
                 slots = tuple(self._servers.values())
                 for slot in slots:
                     self._record_health(slot, removed=True)
+                if not self._closed:
+                    self._publish_app_inventory(stopped=True)
                 self._servers = {}
                 self._closed = True
+            if self._app_heartbeat is not None:
+                self._app_heartbeat.cancel()
             self._stop(slots)
             self._credentials.close_remote_stores()
 

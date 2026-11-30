@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 from .app_tools import APPS, app_inventories, app_server_rows
@@ -109,7 +110,8 @@ def console_check(path, port):
     return None
 
 
-SERVER_HEALTH_LABELS = {"not_used": "not used yet", "pending": "pending reload"}
+SERVER_HEALTH_LABELS = {"not_used": "not used yet", "pending": "pending reload",
+                        "not_running": "not running"}
 
 
 def status(args, *, doctor=False):
@@ -147,13 +149,16 @@ def status(args, *, doctor=False):
             source = row["source"]
             label = f"{row['name']} in wyrit.toml" if source == "wyrit.toml" else f"{row['name']} from {source}"
             status_label = SERVER_HEALTH_LABELS.get(health, health)
+            if health == "not_running":
+                seen = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(row["last_seen"]))
+                status_label += f" (last seen {seen})"
             message = f"{label}: {status_label}."
             reason = row["reason"]
             if reason:
                 message += f" {reason}."
             passed = health in {"connected", "disabled"}
             if doctor and not passed:
-                if health == "not_used":
+                if health in {"not_used", "not_running"}:
                     message += f" Start a Wyrit session from {source}."
                 elif health == "pending":
                     message += " Reload the configuration in the console."

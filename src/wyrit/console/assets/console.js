@@ -248,14 +248,17 @@ const healthStates = {
   down: ["×", "Down", "error"],
   disabled: ["–", "Disabled", "denied"],
   not_used: ["–", "Not used yet", "muted"],
+  not_running: ["–", "Not running", "muted"],
 };
 
-function health(status, count) {
+function health(status, count, lastSeen) {
   const [glyph, label, color] = healthStates[status] || healthStates.pending;
+  const text = lastSeen != null ? label + " (last seen " + timeLabel(lastSeen) + ")" :
+    count === undefined ? label : label + " " + count;
   const element = node("span");
   const mark = node("span", glyph, "glyph " + color);
   mark.setAttribute("aria-hidden", "true");
-  element.append(mark, node("span", count === undefined ? label : label + " " + count,
+  element.append(mark, node("span", text,
     status === "connected" ? "live" : ""));
   return element;
 }
@@ -266,7 +269,8 @@ function renderHealth() {
     counts[server.health] = (counts[server.health] || 0) + 1;
   }
   document.getElementById("health").replaceChildren(
-    ...Object.keys(healthStates).filter(status => status !== "not_used" || counts.not_used)
+    ...Object.keys(healthStates).filter(status =>
+      !["not_used", "not_running"].includes(status) || counts[status])
       .map(status => health(status, counts[status] ?? (counts.not_used ? undefined : 0)))
   );
 }
@@ -301,7 +305,7 @@ function renderServers() {
     const name = node("div", server.name);
     name.append(node("div", "from " + server.source, "muted"));
     const connection = node("div");
-    connection.append(health(server.health));
+    connection.append(health(server.health, undefined, server.last_seen));
     if (server.reason) connection.append(node("div", server.reason, "prose"));
     const tools = node("div");
     const actions = node("div");
@@ -1257,7 +1261,8 @@ function runLink(label, filters, accessibleName) {
 function serverHealthSummary(counts) {
   if (counts.not_used && counts.not_used === counts.total) return "Not used yet";
   return counts.connected + " connected · " + (counts.exposed ?? 0) + " exposed capabilities" +
-    (counts.not_used ? " · " + counts.not_used + " not used yet" : "");
+    (counts.not_used ? " · " + counts.not_used + " not used yet" : "") +
+    (counts.not_running ? " · " + counts.not_running + " not running" : "");
 }
 
 function renderOverview(data) {
@@ -1318,8 +1323,9 @@ function renderOverview(data) {
   document.getElementById("overview-servers").replaceChildren(table(
     ["Server", "Transport and target", "Health", "Tools"],
     data.servers.map(server => {
-      if (server.source) return [server.name, server.source, health(server.health),
-        server.health === "not_used" ? "—" : server.tools];
+      if (server.source) return [server.name, server.source,
+        health(server.health, undefined, server.last_seen),
+        ["not_used", "not_running"].includes(server.health) ? "—" : server.tools];
       const target = node("div", server.transport === "http" ? "HTTP" : "Stdio");
       target.append(node("div", server.target, "mono"));
       return [server.name, target, health(server.health), server.tools];

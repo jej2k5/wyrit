@@ -10,16 +10,18 @@ import time
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import anyio
 from anyio.from_thread import start_blocking_portal
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import Implementation
 
 from native_support import _unsupported_reason
-from src.wyrit.app_tools import app_inventories, import_app_tools, select_app
+from src.wyrit.app_tools import (app_config_revision, app_inventories, import_app_tools,
+                                 publish_app_inventory, select_app)
 from src.wyrit.cli import main as cli
-from src.wyrit.configured_host import configured_host
+from src.wyrit.configured_host import ConfiguredHost, configured_host
 from src.wyrit.console.configuration import Configuration
 from src.wyrit.console.__main__ import ConsoleServer
 from src.wyrit.host_config import _names_credential, load_config
@@ -183,6 +185,25 @@ class AppToolsTests(unittest.TestCase):
         with self.assertRaises(CallError) as failure:
             call("change")
         self.assertEqual(failure.exception.code, "DENIED")
+        with (patch("src.wyrit.app_tools.time") as clock,
+              patch("src.wyrit.app_tools._process_exists", return_value=True)):
+            clock.time.return_value = 1_700_000_000
+            app_host.close()
+            rows = get("/api/state")["app_servers"]
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(row["health"] == "not_running" and row["last_seen"] == 1_700_000_000
+                                and not row["tools"] for row in rows))
+            overview = get("/api/overview")
+            self.assertEqual(overview["headlines"]["connected"], 0)
+            self.assertEqual(overview["headlines"]["exposed"], 0)
+            self.assertEqual(overview["headlines"]["not_running"], 3)
+            self.assertEqual(overview["servers"][0]["last_seen"], 1_700_000_000)
+            for command in ("status", "doctor"):
+                output = report(command)
+                self.assertIn("3 not running.", output)
+                self.assertIn("debate-relay from Claude Code: not running (last seen 2023-11-14 22:13:20 UTC)",
+                              output)
+                self.assertNotIn("1 connected", output)
         self.write_json(app_path, {"mcpServers": {"rea": {"command": sys.executable}}})
         state = get("/api/state")
         self.assertEqual([(row["name"], row["health"]) for row in state["app_servers"]], [("rea", "not_used")])
@@ -192,6 +213,73 @@ class AppToolsTests(unittest.TestCase):
         for path in self.home.rglob("*"):
             if path.is_file():
                 self.assertNotIn(fake_token.encode(), path.read_bytes(), str(path))
+
+    @patch("src.wyrit.app_tools._process_exists")
+    @patch("src.wyrit.app_tools.time")
+    def test_app_inventory_liveness_across_hosts(self, clock, process_exists):
+        config = load_config(self.config)
+        revision = app_config_revision(self.config, "cursor", self.cwd)[1:]
+        row = {"name": "peer", "source": "Cursor", "health": "connected", "reason": None,
+               "tools": [{"name": "read"}], "exposed": 1}
+        lines = ["Using 1 servers from Cursor. Skipped 1.", "other. Disabled in the app."]
+        alive = {101, 202}
+        process_exists.side_effect = alive.__contains__
+
+        def publish(host_id, pid, heartbeat, *, stopped=False):
+            clock.time.return_value = heartbeat
+            with patch("src.wyrit.app_tools.os.getpid", return_value=pid):
+                publish_app_inventory(self.config, config.ledger_path, "cursor", self.cwd,
+                                      revision, lines, [row], host_id=host_id, stopped=stopped)
+
+        def read(now):
+            clock.time.return_value = now
+            inventory, = app_inventories(self.config, config)
+            self.assertEqual(inventory["report"], lines)
+            server, = inventory["servers"]
+            return server
+
+        publish("first", 101, 100)
+        self.assertEqual(read(145), row)
+        self.assertEqual(read(146)["health"], "not_running")
+        self.assertEqual(read(146)["last_seen"], 100)
+        publish("second", 202, 110)
+        alive.remove(202)
+        self.assertEqual(read(111), row)
+        alive.add(202)
+        publish("first", 101, 120, stopped=True)
+        self.assertEqual(read(121), row)
+        alive.remove(202)
+        stopped = read(121)
+        self.assertEqual(stopped["health"], "not_running")
+        self.assertEqual(stopped["last_seen"], 120)
+        self.assertEqual(stopped["exposed"], 0)
+        self.assertEqual(stopped["tools"], [])
+
+    @patch("src.wyrit.app_tools.time")
+    def test_app_inventory_heartbeat_task(self, clock):
+        portal = Mock()
+        host = ConfiguredHost(portal)
+        host.app_context = (self.config, "cursor", self.cwd, None)
+        clock.time.return_value = 100
+        host.reload(self.config)
+        portal.start_task_soon.assert_called_once_with(host._heartbeat_app_inventory)
+        report, = self.home.glob("runs.jsonl.*.app-tools.*.json")
+        self.assertEqual(json.loads(report.read_text())["heartbeat"], 100)
+
+        async def advance(seconds):
+            self.assertEqual(seconds, 15)
+            clock.time.return_value += seconds
+            if clock.time.return_value == 130:
+                self.assertEqual(json.loads(report.read_text())["heartbeat"], 115)
+                host.close()
+
+        with patch("anyio.sleep", side_effect=advance):
+            anyio.run(host._heartbeat_app_inventory)
+        portal.start_task_soon.return_value.cancel.assert_called_once()
+        stopped = json.loads(report.read_text())
+        self.assertEqual(stopped["pid"], os.getpid())
+        self.assertEqual(stopped["heartbeat"], 130)
+        self.assertTrue(stopped["stopped"])
 
     def test_claude_scopes_skips_and_control(self):
         entry = {"command": "example"}

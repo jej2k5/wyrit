@@ -276,7 +276,8 @@ X-Desktop = { secret = "current" }
         self.assertEqual(status, 200, response)
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
-            "connected": 1, "exposed": 4, "not_used": 0, "total": 3, "runs": 4, "success_rate": .5,
+            "connected": 1, "exposed": 4, "not_used": 0, "not_running": 0,
+            "total": 3, "runs": 4, "success_rate": .5,
             "writes_denied": 2, "worklets_waiting": 1,
         })
         self.assertEqual(data["attention"], [
@@ -302,7 +303,8 @@ X-Desktop = { secret = "current" }
         self.assertEqual(status, 200)
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
-            "connected": 0, "exposed": 0, "not_used": 0, "total": 0, "runs": 0, "success_rate": None,
+            "connected": 0, "exposed": 0, "not_used": 0, "not_running": 0,
+            "total": 0, "runs": 0, "success_rate": None,
             "writes_denied": 0, "worklets_waiting": 0,
         })
         for key in ("attention", "servers", "last_runs"):
@@ -517,6 +519,14 @@ assert.equal(strip(), "1 connected · 6 exposed capabilities");
 Object.assign(headlines, {connected: 0, total: 3, not_used: 3, exposed: 0});
 context.renderOverview(data);
 assert.equal(strip(), "Not used yet");
+vm.runInContext('state.app_servers = [{health: "not_running"}]', context);
+context.renderHealth();
+assert.ok(healthCounts().includes("Not running 1"));
+Object.assign(headlines, {connected: 0, total: 3, not_used: 0, not_running: 3, exposed: 0});
+context.renderOverview(data);
+assert.equal(strip(), "0 connected · 0 exposed capabilities · 3 not running");
+assert.match(context.health("not_running", undefined, 100).children[1].textContent,
+  /^Not running \(last seen .+\)$/);
 
 data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
 data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});

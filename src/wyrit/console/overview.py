@@ -22,8 +22,11 @@ def overview(monitor, host, config, *, now, app_servers=()):
             attention.append({"kind": "server", "name": server.name, "refs": [row["ref"]]})
 
     for server in app_servers:
-        servers.append({"name": server["name"], "source": server["source"],
-                        "health": server["health"], "tools": server.get("exposed", 0)})
+        row = {"name": server["name"], "source": server["source"],
+               "health": server["health"], "tools": server.get("exposed", 0)}
+        if "last_seen" in server:
+            row["last_seen"] = server["last_seen"]
+        servers.append(row)
         if server["health"] == "down":
             attention.append({"kind": "server", "name": server["name"], "refs": []})
 
@@ -66,6 +69,7 @@ def overview(monitor, host, config, *, now, app_servers=()):
             "connected": sum(server["health"] == "connected" for server in servers),
             "exposed": sum(server["tools"] for server in servers if server["health"] == "connected"),
             "not_used": sum(server["health"] == "not_used" for server in servers),
+            "not_running": sum(server["health"] == "not_running" for server in servers),
             "total": len(servers), "runs": count, "success_rate": succeeded / count if count else None,
             "writes_denied": writes, "worklets_waiting": len(worklets),
         },

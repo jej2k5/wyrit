@@ -1,6 +1,7 @@
 """Import app-owned MCP settings for the trusted host."""
 
 from dataclasses import replace
+from glob import escape
 from hashlib import sha256
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import tomllib
 
 from .capture import contains_credential, sidecar
@@ -18,6 +20,8 @@ from .mcp_adapter import _contains_secret
 APPS = {"claude-code": "Claude Code", "codex": "Codex",
         "claude-desktop": "Claude Desktop", "cursor": "Cursor"}
 CLIENTS = {"claude-code": "claude-code", "codex-mcp-client": "codex"}
+APP_HEARTBEAT_INTERVAL = 15
+_END_OF_YEAR_9999 = 253402300800
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -274,8 +278,10 @@ def _inventory_path(config_path, ledger_path, app):
     return sidecar(ledger_path, f".{identity}.{app or 'unknown'}.app-tools.json")
 
 
-def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, servers):
-    path = _inventory_path(config_path, ledger_path, app)
+def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, servers, *,
+                          host_id, stopped=False):
+    base = _inventory_path(config_path, ledger_path, app)
+    path = base.with_name(f"{base.stem}.{host_id}.json")
     temporary = None
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -283,7 +289,8 @@ def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, 
                                          delete=False) as stream:
             temporary = Path(stream.name)
             json.dump({"report": report, "servers": servers, "cwd": str(cwd),
-                       "revision": revision}, stream)
+                       "revision": revision, "pid": os.getpid(), "heartbeat": time.time(),
+                       "stopped": stopped}, stream)
         temporary.replace(path)
     except OSError:
         pass
@@ -295,23 +302,67 @@ def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, 
                 pass
 
 
-def app_inventories(config_path, config):
-    inventories = []
-    for app in (*APPS, None):
-        path = _inventory_path(config_path, config.ledger_path, app)
+def _process_exists(pid):
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
+        return True
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def _inventory_reports(path, config_path, app, now):
+    for report_path in (*sorted(path.parent.glob(f"{escape(path.stem)}.*.json")), path):
         try:
-            inventory = _read(path)
+            inventory = _read(report_path)
+            if not inventory:
+                continue
+            heartbeat = inventory.get("heartbeat")
+            if type(heartbeat) not in (int, float) or not 0 <= heartbeat < _END_OF_YEAR_9999:
+                heartbeat = None
+            pid = inventory.get("pid")
+            live = (heartbeat is not None and 0 <= now - heartbeat <= 3 * APP_HEARTBEAT_INTERVAL
+                    and not inventory.get("stopped") and type(pid) is int and pid > 0
+                    and _process_exists(pid))
+            last_seen = heartbeat if heartbeat is not None else report_path.stat().st_mtime
         except (OSError, ValueError, RecursionError):
-            inventory = {}
+            continue
         cwd = Path(inventory["cwd"]) if isinstance(inventory.get("cwd"), str) else Path.cwd()
-        revision = app_config_revision(config_path, app, cwd)[1:]
-        if (inventory.get("revision") == [list(item) if item else None for item in revision]
-                and isinstance(inventory.get("report"), list)
+        if (isinstance(inventory.get("report"), list)
                 and all(isinstance(line, str) for line in inventory["report"])
                 and isinstance(inventory.get("servers"), list)):
-            inventories.append(inventory)
+            revision = app_config_revision(config_path, app, cwd)[1:]
+            matches = inventory.get("revision") == [list(item) if item else None for item in revision]
+            yield live, last_seen, inventory, cwd, matches
+
+
+def app_inventories(config_path, config):
+    inventories = []
+    now = time.time()
+    for app in (*APPS, None):
+        path = _inventory_path(config_path, config.ledger_path, app)
+        candidates = sorted(_inventory_reports(path, config_path, app, now),
+                            key=lambda report: report[:2], reverse=True)
+        reports = [candidate[:3] for candidate in candidates if candidate[4]]
+        if reports:
+            rows = {}
+            for live, last_seen, inventory in reports:
+                for row in inventory["servers"]:
+                    name = row["name"]
+                    if not live:
+                        row = {**row, "health": "not_running", "reason": None,
+                               "last_seen": last_seen, "tools": [], "exposed": 0}
+                    if name not in rows or (row["health"] == "connected"
+                                            and rows[name]["health"] != "connected"):
+                        rows[name] = row
+            lines = dict.fromkeys(line for _, _, inventory in reports for line in inventory["report"])
+            inventories.append({"report": list(lines), "servers": list(rows.values())})
         elif app and config.app_tools_enabled:
             # Inspect settings without opening downstream connections.
+            cwd = candidates[0][3] if candidates else Path.cwd()
             imported = import_app_tools(config, app, cwd)
             rows = [{"name": server.name, "source": server.source, "health": "not_used",
                      "reason": None, "tools": [], "exposed": 0,
