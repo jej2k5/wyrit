@@ -28,3 +28,7 @@ wyrit demo
 - [Worklets](docs/WORKLETS.md)
 - [Credentials](docs/CREDENTIALS.md)
 - [Reference](docs/REFERENCE.md)
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
