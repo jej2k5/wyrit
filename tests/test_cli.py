@@ -216,6 +216,69 @@ else:
         self.assertEqual(custom.read_text(), "Custom skill")
         self.assertFalse(state.with_name("config.toml").exists())
 
+    def test_codex_config_only_setup_status_and_doctor(self):
+        executable, state = self.fake_codex()
+        executable.unlink()
+        config = state.with_name("config.toml")
+        config.write_text("# existing config\n")
+        skills = next(clients()).skill_paths()
+        with (patch("src.wyrit.cli_clients.temporary_launcher", return_value=False),
+              patch("builtins.input", return_value="y") as prompt):
+            code, output = self.invoke("setup", "--no-open")
+        self.assertEqual(code, 0, output)
+        prompt.assert_called_once_with("Install Wyrit skills for Codex? [y/N] ")
+        self.assertIn("Codex skills are installed.", output)
+        self.assertIn("until codex is on PATH.", output)
+        self.assertIn(
+            f"codex mcp add wyrit -- {self.bin / 'wyrit'} mcp --config '{self.config}'", output
+        )
+        self.assertTrue(all(path.is_file() for path in skills))
+        fix = "Wyrit registration is missing from Codex. Put codex on PATH, then run wyrit setup."
+        with patch("src.wyrit.cli.console_check", return_value=None):
+            for command, expected in (("status", 0), ("doctor", 1)):
+                with self.subTest(command=command):
+                    code, output = self.invoke(command)
+                    self.assertEqual(code, expected, output)
+                    prefix = "FAIL " if command == "doctor" else ""
+                    self.assertIn(prefix + fix, output.splitlines())
+                    prefix = "PASS " if command == "doctor" else ""
+                    for path in skills:
+                        self.assertIn(prefix + f"Installed skill at {path}.", output.splitlines())
+
+        before = self.snapshot()
+        with (patch("src.wyrit.cli_clients.temporary_launcher", return_value=False),
+              patch("builtins.input", side_effect=AssertionError("unexpected prompt"))):
+            code, output = self.invoke("setup", "--no-open")
+        self.assertEqual(code, 0, output)
+        after = self.snapshot()
+        # Setup runs its Node check again. Its fake executable appends to this log.
+        before.pop(self.calls.relative_to(self.home))
+        after.pop(self.calls.relative_to(self.home))
+        self.assertEqual(after, before)
+        self.assertFalse(any(call[0] == "codex" for call in self.records()))
+
+    def test_uninstall_without_client_commands(self):
+        executable, state = self.fake_codex()
+        codex_config = state.with_name("config.toml")
+        codex_config.write_text('[mcp_servers.wyrit]\ncommand = "wyrit"\n')
+        self.claude.write_text(json.dumps({"mcpServers": {"wyrit": {"command": "wyrit"}}}))
+        for client in clients():
+            client.change_skills("install", yes=True)
+        executable.unlink()
+        before = {path: path.read_bytes() for path in (codex_config, self.claude)}
+        skills = [path for client in clients() for path in client.skill_paths()]
+        self.assertEqual(len(skills), 4)
+        self.assertTrue(all(path.is_file() for path in skills))
+        with patch("builtins.input", side_effect=["y", "y"]) as prompt:
+            code, output = self.invoke("uninstall")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertIn(f"{codex_config} under [mcp_servers.wyrit]. It does nothing without Codex.", output)
+        self.assertIn(f"{self.claude} under mcpServers.wyrit. It does nothing without Claude Code.", output)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertTrue(all(not path.parent.exists() for path in skills))
+        self.assertEqual(self.records(), [["uv", "tool", "uninstall", "wyrit"]])
+
     def test_setup_previews_the_installed_uv_tool_link(self):
         tool = self.home / ".local/share/uv/tools/wyrit"
         executable = tool / "bin/wyrit"

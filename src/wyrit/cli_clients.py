@@ -107,6 +107,10 @@ class Client:
         return json.dumps({"mcpServers": {"wyrit": entry}}, indent=2)
 
     def change(self, entry, *, yes):
+        if entry is None and self.command == "":
+            print(f"Wyrit's entry may still be in {self.path} under mcpServers.wyrit. "
+                  "It does nothing without Claude Code.")
+            return
         original, document = self.read()
         servers = document.setdefault("mcpServers", {})
         removing = entry is None
@@ -194,6 +198,10 @@ class CodexClient(Client):
         return self.registration() is not None
 
     def change(self, entry, *, yes):
+        if entry is None and not self.command:
+            print(f"Wyrit's entry may still be in {self.path} under [mcp_servers.wyrit]. "
+                  "It does nothing without Codex.")
+            return
         current = self.registration()
         removing = entry is None
         if removing and current is None:

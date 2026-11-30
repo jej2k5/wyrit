@@ -143,6 +143,10 @@ def status(args, *, doctor=False):
                 checks.append((True, f"Installed skill at {path}."))
             elif isinstance(client, CodexClient):
                 checks.append((False, f"Codex skill {path.parent.name} is missing. Run wyrit setup to install it."))
+        if isinstance(client, CodexClient) and not client.command:
+            checks.append((False, "Wyrit registration is missing from Codex. "
+                           "Put codex on PATH, then run wyrit setup."))
+            continue
         try:
             registered = client.registered()
         except OperatorError as error:
@@ -225,6 +229,13 @@ def setup(args):
     failed = False
     for client in detected:
         try:
+            if isinstance(client, CodexClient) and not client.command:
+                client.change_skills("install", yes=args.yes)
+                if all(path.is_file() for path in client.skill_paths()):
+                    print("Codex skills are installed.")
+                print("Wyrit can't register with Codex until codex is on PATH.")
+                print(f"Then run {client.plan(entry)}")
+                continue
             client.change(entry, yes=args.yes)
             client.change_skills("install", yes=args.yes)
         except OperatorError as error:
