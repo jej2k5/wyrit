@@ -80,13 +80,15 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
             try:
                 ledger = stack.enter_context(open_ledger(ledger_path))
             except (OSError, RuntimeError):
+                if _capture is not None:
+                    _capture.finish(status="FAILED")
                 return RunResult("FAILED", reason="Could not open run ledger", limits=report,
                                  ledger_error="Could not open run ledger")
         try:
             slots = BoundedSemaphore(_MAX_DISPATCH_THREADS) if isolate_dispatch else _DISPATCH_SLOTS
             result = _run(source, run_id, authorization, dispatch, cancel_event,
                           budgets, audit, actions, call_timeouts, tracks_send, worklet, arguments,
-                          local_echo, slots)
+                          local_echo, slots, _capture)
         except Exception:
             result = RunResult("FAILED", reason="Unexpected runtime failure")
         limit_hits = [*call_timeouts]
@@ -98,7 +100,7 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
             limits=report, limit_hit=result.limit_hit or next(iter(call_timeouts), None),
         )
         ended = time.time()
-        source_status = _capture.finish(audit) if _capture is not None else None
+        source_status = _capture.finish(audit, result.status) if _capture is not None else None
         reference = {"context_id": context_id} if context_id is not None else {}
         record = {
             "run_id": run_id,
@@ -163,7 +165,7 @@ class _BudgetState:
 
 
 def _run(source, run_id, authorization, dispatch, cancel_event, budgets, audit, actions,
-         call_timeouts, tracks_send, worklet, arguments, local_echo, slots):
+         call_timeouts, tracks_send, worklet, arguments, local_echo, slots, capture):
     if not isinstance(authorization, RunAuthorization) or authorization.run_id != run_id:
         return RunResult("FAILED", reason="Invalid run authorization")
     if len(source) > MESSAGE_BYTES:
@@ -263,6 +265,7 @@ def _run(source, run_id, authorization, dispatch, cancel_event, budgets, audit, 
         run_id, authorization, dispatch=invoke if dispatch is not None else None,
         admit_call=budget.admit_call, audit=audit,
         worklet=worklet is not None, local_echo=local_echo,
+        capture_call=capture.called if capture is not None else None,
     )
     initial = encode(protocol.envelope(
         "start", source=source, messageBytes=MESSAGE_BYTES,

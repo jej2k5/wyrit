@@ -1,6 +1,7 @@
 """Manage user-level MCP registrations."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+from .worklet_skills import SKILLS, skill_text
 
 
 class OperatorError(Exception):
@@ -37,6 +40,43 @@ class Client:
     name: str
     path: Path
     command: str | None = None
+    skills: Path | None = None
+
+    def skill_paths(self):
+        return [self.skills / name / "SKILL.md" for name in SKILLS] if self.skills else []
+
+    @staticmethod
+    def owns_skill(path):
+        marker = path.with_name(".wyrit-installed")
+        return (not path.parent.is_symlink() and not path.is_symlink() and not marker.is_symlink()
+                and path.is_file() and marker.is_file()
+                and sha256(path.read_bytes()).hexdigest() == marker.read_text(encoding="ascii"))
+
+    def change_skills(self, action, *, yes=False):
+        paths = self.skill_paths()
+        if action == "install":
+            paths = [path for path in paths if not os.path.lexists(path) and not os.path.lexists(path.parent)]
+            if paths and not yes and not confirm(f"Install Wyrit skills for {self.name}"):
+                return
+        else:
+            paths = [path for path in paths if self.owns_skill(path)]
+            if paths and action == "remove" and not yes and not confirm(f"Remove Wyrit skills from {self.name}"):
+                return
+        for path in paths:
+            marker = path.with_name(".wyrit-installed")
+            if action == "remove":
+                path.unlink()
+                marker.unlink()
+                if not any(path.parent.iterdir()):
+                    path.parent.rmdir()
+                continue
+            content = skill_text(path.parent.name)
+            if action == "install":
+                path.parent.mkdir(parents=True, exist_ok=False)
+            elif path.read_text(encoding="utf-8") == content:
+                continue
+            replace_text(path, content)
+            replace_text(marker, sha256(path.read_bytes()).hexdigest())
 
     def read(self):
         try:
@@ -125,7 +165,8 @@ def clients():
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home)
     path = claude_home / ".claude.json"
     if claude or path.is_file():
-        yield Client("Claude Code", path.resolve(), claude or "")
+        skills = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "skills"
+        yield Client("Claude Code", path.resolve(), claude or "", skills)
     if desktop is not None:
         path = desktop / "Claude" / "claude_desktop_config.json"
         if path.is_file():

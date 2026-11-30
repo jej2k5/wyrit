@@ -236,7 +236,7 @@ class Worklets:
                     "reason": "Worklet file is invalid or contains sensitive data."}
 
     def propose(self, name, description, input_schema, source, capabilities, secrets, *,
-                proposed_by="Unknown proposer", source_run=None):
+                proposed_by="Unknown proposer", source_run=None, recording=None):
         path = self.path(name)
         if path.exists() or path.is_symlink():
             raise ConfigError("A worklet file with that name already exists.")
@@ -250,6 +250,8 @@ class Worklets:
                             "proposed_at": datetime.now(timezone.utc).isoformat()}
         if source_run is not None:
             data["proposal"]["source_run"] = source_run
+        if recording is not None:
+            data["proposal"]["recording"] = recording
         try:
             _content(data, name, secrets)
         except (ValueError, SchemaError, RecursionError):
@@ -263,7 +265,10 @@ class Worklets:
             _write(path, _pretty(data), new=True)
         except FileExistsError:
             raise ConfigError("A worklet file with that name already exists.") from None
-        return {"name": name, "state": "pending"}
+        result = {"name": name, "state": "pending"}
+        if recording is not None:
+            result["recording"] = recording
+        return result
 
     def change(self, action, name, revision, operator, capabilities, secrets):
         path = self.path(name)

@@ -130,7 +130,7 @@ class BenchTests(unittest.TestCase):
         task = TASKS["failure-and-denial"]
 
         def model(**request):
-            self.assertEqual({tool["name"] for tool in request["tools"]}, {"search", "execute"})
+            self.assertEqual({tool["name"] for tool in request["tools"]}, {"search", "execute", "start_recording", "stop_recording"})
             if len(request["messages"]) == 1:
                 return calls(("search", {"query": "maintenance"}))
             result = json.loads(request["messages"][-1]["content"][0]["content"])

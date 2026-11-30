@@ -83,7 +83,8 @@ elif mode in {"mcp", "mcp-native", "worklet", "worklet-native"}:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 discovered = {tool.name: tool for tool in (await session.list_tools()).tools}
-                assert set(discovered) == set(tools), discovered
+                recording_tools = {"start_recording", "stop_recording"} if server == "wyrit" else set()
+                assert set(discovered) == set(tools) | recording_tools, discovered
                 if mode in {"worklet", "worklet-native"}:
                     name = os.environ["FAKE_WORKLET"]
                     assert name in discovered["execute"].description, discovered

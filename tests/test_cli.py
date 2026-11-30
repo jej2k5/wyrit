@@ -139,14 +139,16 @@ if name == "claude":
             self.assertIn(name, plan)
         self.assertIn(str(self.bin / "wyrit"), plan)
         self.assertIn(str(self.config), plan)
+        self.assertIn(str(self.home / "skills/record-a-worklet/SKILL.md"), plan)
         self.assertEqual(self.snapshot(), before)
 
-        with patch("builtins.input", side_effect=["y", "y", "n"]):
+        with patch("builtins.input", side_effect=["y", "y", "y", "n"]):
             code, output = self.invoke("setup", "--no-open")
         self.assertEqual(code, 0, output)
         example = Path(__file__).resolve().parents[1] / "wyrit.example.toml"
         self.assertEqual(self.config.read_text(), example.read_text())
         self.assertEqual(json.loads(self.cursor.read_text()), self.other)
+        self.assertTrue((self.home / "skills/record-a-worklet/SKILL.md").is_file())
         for path in [self.claude, self.desktop]:
             data = json.loads(path.read_text())
             entry = data["mcpServers"].pop("wyrit")
@@ -183,8 +185,14 @@ if name == "claude":
 
     def test_uninstall_keeps_config_and_other_entries(self):
         self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
+        own = self.home / "skills/record-a-worklet/SKILL.md"
+        unrelated = own.parent.parent / "my-skill/SKILL.md"
+        unrelated.parent.mkdir()
+        unrelated.write_text("Custom skill")
         self.assertEqual(self.invoke("uninstall", "--yes")[0], 0)
         self.assertTrue(self.config.is_file())
+        self.assertFalse(own.exists())
+        self.assertEqual(unrelated.read_text(), "Custom skill")
         for path in [self.cursor, self.claude, self.desktop]:
             self.assertEqual(json.loads(path.read_text()), self.other)
         self.assertIn(["uv", "tool", "uninstall", "wyrit"], self.records())
@@ -195,7 +203,7 @@ if name == "claude":
             '[credentials]\ndefault = "external"\n[credentials.stores.external]\ntype = "env"\n',
             encoding="utf-8",
         )
-        with patch("builtins.input", side_effect=["n", "y", "y"]):
+        with patch("builtins.input", side_effect=["n", "n", "y", "y"]):
             code, output = self.invoke("uninstall", "--purge")
         self.assertEqual(code, 0, output)
         self.assertFalse(self.config.exists())

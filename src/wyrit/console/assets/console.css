@@ -89,6 +89,8 @@ main a { color: var(--accent); }
 .run-row > summary { white-space: nowrap; }
 .run-fields { display: inline-grid; width: calc(100% - 1.8rem); vertical-align: middle; gap: .65rem;
   grid-template-columns: max-content 7.25rem minmax(5rem, 1fr) max-content 5rem minmax(5rem, 1.4fr); }
+.run-row > summary:has(.run-select) .run-fields { width: calc(100% - 3.6rem); }
+.run-select { margin: 0 0 0 .4rem; vertical-align: middle; }
 .run-sequence, .source-preview { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .source-preview { white-space: pre; }
 .run-source { white-space: pre-wrap; overflow-wrap: anywhere; padding: .65rem; background: var(--base); }

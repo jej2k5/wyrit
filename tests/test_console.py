@@ -20,6 +20,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from src.wyrit.recordings import Recordings
 from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.__main__ import ConsoleServer, config_identity
@@ -856,6 +857,36 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
                          {"outcome": "SUCCESS", "started_at": 1, "ended_at": 2})
         self.assertNotIn("approval", worklet)
         self.assertEqual(self.change("save_captured_source", **reference, **proposal)[0], 400)
+
+    def test_console_starts_stops_and_selects_session_runs(self):
+        self.path.write_text('worklets_path = "worklets"\nledger_path = "runs.jsonl"\n')
+        self.assertEqual(self.change("reload")[0], 200)
+        store = Recordings(self.host.ledger_path)
+        store.heartbeat("test-session")
+        snapshot = json.loads(self.request("/api/monitor")[1])
+        self.assertIn({"id": "test-session", "recording": None}, snapshot["recording_sessions"])
+        status, _, _ = self.change("start_recording", session="test-session", name="Lookup", goal="Find items")
+        self.assertEqual(status, 200)
+        with open_ledger(self.host.ledger_path) as ledger:
+            for index, outcome in enumerate(("SUCCESS", "FAILED", "SUCCESS"), 1):
+                run = str(index)
+                position, recording = store.admit("test-session", run)
+                store.save_step({"run_id": run, "source": "return null;", "outcome": outcome,
+                                 "calls": [{"capability": "peer.lookup", "class": "read",
+                                            "outcome": "FAILED" if index == 2 else "SUCCEEDED",
+                                            "code": "TOOL_ERROR" if index == 2 else "SUCCEEDED",
+                                            "arguments_available": True, "arguments": {"number": index}}]},
+                                set(), {}, {}, recording, position, ())
+                append_record(ledger, {"run_id": run, "started_at": index, "ended_at": index + 1,
+                                       "outcome": outcome, "actions": []})
+        status, reply, _ = self.change("stop_recording", session="test-session")
+        self.assertEqual(status, 200)
+        stopped = json.loads(reply)
+        self.assertEqual(stopped["draft"]["dropped_steps"], [2])
+        snapshot = json.loads(self.request("/api/monitor")[1])
+        status, reply, _ = self.change("record_selected", refs=["r3", "r2", "r1"], epoch=snapshot["epoch"])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(reply)["draft"], stopped["draft"])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
     def test_worklet_rows_and_summary_render_before_expanding(self):

@@ -2,11 +2,14 @@
 
 import argparse
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import json
 import logging
+from sqlite3 import Error as StorageError
+from uuid import uuid4
 from typing import Any
 
-from anyio import BrokenResourceError, ClosedResourceError, create_task_group, sleep, to_thread
+from anyio import BrokenResourceError, ClosedResourceError, CancelScope, create_task_group, sleep, to_thread
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -17,6 +20,8 @@ from .configured_host import ConfiguredHost, configured_host
 from .host_config import ConfigError, load_config
 from .embed import Host, RunContext, _RunBinding
 from .invocation import CallError
+from .recordings import Recordings, draft
+from .worklet_skills import skill_text
 
 
 def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
@@ -39,13 +44,17 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
             return (cap for cap, _ in registry.catalog(allowed))
         return (visible.resolve(name) for name in visible.ids)
 
+    session_scope = ContextVar("recording_session", default=None)
+
     class ProxyHost(Host):
         async def _bind_run(self, context, run_id, source, worklet_name):
+            scope = session_scope.get()
+            capture = RunCapture(run_id, source, recordings=scope[0] if scope else None,
+                                 session=scope[1] if scope else None)
             if not live:
+                capture.classes = {name: visible.resolve(name).classification for name in visible.ids}
                 return _RunBinding(allowed, dispatch_read if dispatch is not None else None,
-                                   budgets, ledger_path=ledger_path)
-
-            capture = RunCapture(run_id, source)
+                                   budgets, ledger_path=ledger_path, capture=capture if scope else None)
             if worklet_name is not None:
                 ids, route, limits, path, worklet = await to_thread.run_sync(
                     lambda: registry.bind_run(capture_run=capture, worklet_name=worklet_name,
@@ -63,14 +72,55 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
     # Configured transports mark the send boundary at downstream admission.
     host = ProxyHost(catalog_provider=catalog_provider)
     proxy_context = RunContext("mcp", "mcp", "mcp")
+    static_store = Recordings(ledger_path)
 
     @asynccontextmanager
     async def lifespan(_server):
-        async with create_task_group() as tasks:
+        state = {"watching": False, "session": uuid4().hex, "store": None}
+        try:
+            async with create_task_group() as tasks:
+                state["tasks"] = tasks
+                try:
+                    yield state
+                finally:
+                    tasks.cancel_scope.cancel()
+        finally:
+            if state["store"] is not None:
+                with CancelScope(shield=True):
+                    try:
+                        await to_thread.run_sync(lambda: state["store"].close(state["session"], ending=True))
+                    except (OSError, StorageError):
+                        pass
+
+    async def keep_session(state):
+        while True:
+            await sleep(5)
             try:
-                yield {"tasks": tasks, "watching": False}
-            finally:
-                tasks.cancel_scope.cancel()
+                await to_thread.run_sync(state["store"].heartbeat, state["session"])
+            except (OSError, StorageError):
+                pass
+
+    async def recording_scope(ctx):
+        state = ctx.request_context.lifespan_context
+        if state["store"] is None:
+            store = Recordings(registry.ledger_path) if live else static_store
+            try:
+                await to_thread.run_sync(store.heartbeat, state["session"])
+            except (OSError, StorageError):
+                return None
+            if state["store"] is None:
+                state["store"] = store
+                state["tasks"].start_soon(keep_session, state)
+        return state["store"], state["session"]
+
+    async def recorded_run(ctx, run):
+        scope = await recording_scope(ctx)
+        token = session_scope.set(scope)
+        try:
+            context = RunContext(scope[1], "mcp", "mcp") if scope else proxy_context
+            return await run(context)
+        finally:
+            session_scope.reset(token)
 
     def runnable_worklets():
         return [worklet for worklet in registry.worklets(allowed) if worklet["state"] == "runnable"]
@@ -96,6 +146,12 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
     class WyritMCP(FastMCP):
         async def list_tools(self):
             tools = await super().list_tools()
+            try:
+                state = self._mcp_server.request_context
+            except LookupError:
+                pass
+            else:
+                await recording_scope(Context(request_context=state))
             if live:
                 snapshot = await to_thread.run_sync(tool_catalog)
                 try:
@@ -115,7 +171,7 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
                         tool.description = description
             return tools
 
-    server = WyritMCP("wyrit", lifespan=lifespan) if live else FastMCP("wyrit")
+    server = WyritMCP("wyrit", lifespan=lifespan)
     if live:
         get_capabilities = server._mcp_server.get_capabilities
 
@@ -125,6 +181,45 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
             return capabilities
 
         server._mcp_server.get_capabilities = advertise_changes
+
+    @server.prompt()
+    def record_a_worklet() -> str:
+        return skill_text("record-a-worklet")
+
+    @server.prompt()
+    def make_a_worklet() -> str:
+        return skill_text("make-a-worklet")
+
+    @server.tool()
+    async def start_recording(name: str, goal: str, ctx: Context) -> dict[str, Any]:
+        """Start recording runs in this session."""
+        scope = await recording_scope(ctx)
+        if scope is None:
+            raise ToolError("The recording store is unavailable.")
+        store, session = scope
+        try:
+            return await to_thread.run_sync(store.start, session, name, goal,
+                                            registry.capture_secrets if live else ())
+        except ConfigError as error:
+            raise ToolError(str(error)) from None
+        except (OSError, StorageError):
+            raise ToolError("Could not start the recording.") from None
+
+    @server.tool()
+    async def stop_recording(ctx: Context) -> dict[str, Any]:
+        """Stop recording and return the recorded steps and a draft."""
+        scope = await recording_scope(ctx)
+        if scope is None:
+            raise ToolError("The recording store is unavailable.")
+        store, session = scope
+        try:
+            recording = await to_thread.run_sync(
+                lambda: store.close(session, secrets=registry.capture_secrets if live else ()))
+            return {"recording": recording, "draft": draft(recording)}
+        except ConfigError as error:
+            raise ToolError(str(error)) from None
+        except (OSError, StorageError):
+            raise ToolError("Could not stop the recording.") from None
 
     @server.tool()
     async def search(query: str) -> dict[str, Any]:
@@ -155,32 +250,32 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
         return response
 
     @server.tool(description=_EXECUTE_DESCRIPTION if live else host.catalog_text(proxy_context))
-    async def execute(source: str) -> dict[str, Any]:
+    async def execute(source: str, ctx: Context) -> dict[str, Any]:
         """Run a JavaScript async function body. Use return to produce a JSON value."""
-        return await host.execute(source, proxy_context)
+        return await recorded_run(ctx, lambda context: host.execute(source, context))
 
     if live:
         @server.tool()
         async def propose_worklet(name: str, description: str, input_schema: dict[str, Any],
-                                  source: str, ctx: Context) -> dict[str, Any]:
+                                  source: str, ctx: Context, recording: str | None = None) -> dict[str, Any]:
             """Save a new pending worklet for operator review."""
             try:
                 params = ctx.session.client_params
                 proposer = params.clientInfo.name if params is not None else "MCP client"
                 return await to_thread.run_sync(
                     lambda: registry.propose_worklet(name, description, input_schema, source, allowed,
-                                                     proposed_by=proposer),
+                                                     proposed_by=proposer, recording=recording),
                 )
             except ConfigError as error:
                 raise ToolError(str(error)) from None
-            except OSError:
+            except (OSError, StorageError):
                 raise ToolError("Could not save worklet.") from None
 
         @server.tool()
-        async def run_worklet(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        async def run_worklet(name: str, arguments: dict[str, Any], ctx: Context) -> dict[str, Any]:
             """Run an approved worklet with validated arguments. Undeclared calls fail with WORKLET_UNDECLARED."""
             try:
-                return await host.run_worklet(name, arguments, proxy_context)
+                return await recorded_run(ctx, lambda context: host.run_worklet(name, arguments, context))
             except ConfigError as error:
                 raise ToolError(str(error)) from None
 

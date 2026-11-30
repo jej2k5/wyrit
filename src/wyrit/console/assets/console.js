@@ -756,7 +756,7 @@ function saveSourceForm(source, reference, close) {
       const result = await request("/api/config", {
         action: "save_captured_source", ...reference, name: name.value, description: description.value,
         operator: operator.value,
-        input_schema: JSON.parse(schema.value), ...(code.value === source ? {} : {source: code.value}),
+        input_schema: JSON.parse(schema.value), ...(code.value === source && !reference.recording ? {} : {source: code.value}),
       });
       message(result.name + " is pending review in " + titles.worklets + ".");
       close();
@@ -767,6 +767,60 @@ function saveSourceForm(source, reference, close) {
     }
   });
   return form;
+}
+
+function showRecording({recording, draft}) {
+  const panel = document.getElementById("recording-draft");
+  panel.hidden = false;
+  const close = () => {
+    panel.replaceChildren();
+    panel.hidden = true;
+  };
+  const data = node("details");
+  data.append(node("summary", "Recording and draft details"),
+    node("pre", JSON.stringify({recording, draft}, null, 2), "run-source"));
+  panel.replaceChildren(node("h3", "Worklet draft"), node("p", "Recording ID " + recording.id, "mono"),
+    data, saveSourceForm(draft.source, {action: "propose_recording", recording: recording.id}, close));
+  panel.scrollIntoView({block: "nearest"});
+}
+
+let sessionList = "";
+function renderRecordingControls(sessions) {
+  const controls = document.getElementById("recording-controls");
+  const submit = async (action, parameters) => {
+    try {
+      const result = await request("/api/config", {action, ...parameters});
+      message(result.draft ? "" : "Recording started.", "monitor-message");
+      if (result.draft) showRecording(result);
+    } catch (error) {
+      message(error.message, "monitor-message");
+    }
+  };
+  const signature = JSON.stringify(sessions);
+  if (controls.childElementCount && signature === sessionList) return;
+  sessionList = signature;
+  const choose = node("select");
+  choose.setAttribute("aria-label", "MCP session");
+  for (const session of sessions) {
+    const option = node("option", session.id.slice(0, 8) + (session.recording ? " (recording)" : ""));
+    option.value = session.id;
+    choose.append(option);
+  }
+  const name = node("input");
+  name.placeholder = "Recording name";
+  name.setAttribute("aria-label", "Recording name");
+  const goal = node("input");
+  goal.placeholder = "Recording goal";
+  goal.setAttribute("aria-label", "Recording goal");
+  controls.replaceChildren(button("Make a worklet", () => submit("record_selected", {
+    refs: [...document.querySelectorAll("#run-feed .run-select:checked")]
+      .map(input => input.closest(".run-row").dataset.ref),
+    epoch: monitorEpoch,
+  })));
+  if (sessions.length) controls.append(choose, name, goal,
+    button("Start recording", () => submit("start_recording", {
+      session: choose.value, name: name.value, goal: goal.value,
+    })), button("Stop recording", () => submit("stop_recording", {session: choose.value})));
 }
 
 function runCard(row, preview) {
@@ -783,7 +837,10 @@ function runCard(row, preview) {
   const firstLine = node("code", undefined, "source-preview");
   fields.append(node("time", timeLabel(run.ended_at)), outcome(run.outcome), calls,
     node("span", elapsed(run.ended_at - run.started_at), "mono"), node("span", run.run_id.slice(0, 8), "mono"), firstLine);
-  summary.append(fields);
+  const select = node("input", undefined, "run-select");
+  select.type = "checkbox";
+  select.setAttribute("aria-label", "Select run " + run.run_id.slice(0, 8));
+  summary.append(fields, select);
   const source = node("pre", undefined, "run-source");
   const save = node("div");
   const unavailable = run.source_status === "withheld" ?
@@ -803,6 +860,8 @@ function runCard(row, preview) {
   const reason = run.reason ?? (run.outcome === "TIMED_OUT" && deadline ? "Run deadline exceeded" :
     denied ? "Call " + (denied.call_id ?? deniedIndex + 1) + " denied" + (denied.reason === "WRITE_POLICY" ? " by write policy" : "") : null);
   const id = node("p", undefined, "run-id");
+  const session = run.context_id && /^[a-f0-9]{32}$/.test(run.context_id)
+    ? node("p", "Session " + run.context_id.slice(0, 8), "mono muted") : null;
   id.append(document.createTextNode("Run " + run.run_id + " · Ledger "), sourceLink(row.ref));
   article.append(summary, id);
   if (reason) article.append(node("p", reason, "run-reason"));
@@ -867,6 +926,7 @@ function runCard(row, preview) {
       clearTimeout(sourceExpiry);
     },
   });
+  if (session) article.append(session);
   article.append(capture);
   return article;
 }
@@ -887,6 +947,7 @@ function renderMonitoring(data, requestedPaused, force) {
     sourceRevision = data.source_revision;
   }
   monitorEpoch = data.epoch;
+  renderRecordingControls(data.recording_sessions ?? []);
   if (!feedPaused && !requestedPaused) {
     scopeRevision = data.scope_revision;
     feed.querySelector(".empty-feed")?.remove();
@@ -1202,7 +1263,8 @@ async function renderWorklets() {
       fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No capability calls.", "wide mono"));
       fields.append(node("span", sourceRun ?
         "Source run " + sourceRun.outcome + " · " + timeLabel(sourceRun.ended_at) + " · " +
-          elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)) : "No source run recorded.", "wide muted"));
+          elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)) : proposal?.recording ?
+          "Recording " + proposal.recording : "No source run recorded.", "wide muted"));
     }
     if (!inQueue) {
       const {runs, success_rate, last_run, average_duration} = worklet.stats;
@@ -1224,6 +1286,18 @@ async function renderWorklets() {
           " on " + worklet.approval.approved_at));
       }
       detail.append(node("h3", "Source"), node("pre", worklet.source, "run-source"));
+      if (worklet.recording_steps) {
+        detail.append(node("h3", "Recorded steps"), table(
+          ["Step", "Run", "Calls", "Draft reference"],
+          worklet.recording_steps.map(step => [
+            String(step.number), step.outcome,
+            step.calls.map(call => (call.capability ?? "Redacted") + " " + call.code +
+              (call.redacted ? " (redacted)" : "")).join(", ") || "No calls",
+            step.dropped ? "Dropped" : "Referenced",
+          ]), "No recorded steps."));
+      } else if (worklet.recording_message) {
+        detail.append(node("p", worklet.recording_message));
+      }
       detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(worklet.input_schema, null, 2), "run-source"));
       detail.append(node("h3", "Capabilities"), table(["Capability", "Recorded class", "Current class"],
         Object.entries(worklet.capabilities).map(([id, record]) =>

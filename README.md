@@ -1,5 +1,7 @@
 # Wyrit
 
+[Record and review worklets](docs/WORKLETS.md).
+
 ```sh
 npx github:jej2k5/wyrit
 ```

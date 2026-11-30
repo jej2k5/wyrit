@@ -78,13 +78,14 @@ class ActionRecord:
 
 class InvocationProtocol:
     def __init__(self, run_id, authorization, *, dispatch=None, deadline=None, admit_call=None,
-                 audit=None, worklet=False, local_echo=True):
+                 audit=None, worklet=False, local_echo=True, capture_call=None):
         self.run_id = run_id
         self.authorization = authorization
         self.dispatch = dispatch
         self.deadline = deadline
         self.admit_call = admit_call
         self.audit = audit
+        self.capture_call = capture_call
         self.worklet = worklet
         self.local_echo = local_echo
         self.next_call_id = 1
@@ -128,6 +129,7 @@ class InvocationProtocol:
         namespace = None
         reason = None
         server = None
+        code = None
         try:
             if self.admit_call is not None:
                 limits, namespace = self.admit_call(call_id, capability if allowed else None)
@@ -135,7 +137,7 @@ class InvocationProtocol:
                 raise ValueError("Invalid call ID")
             self.next_call_id += 1
             if self.worklet and not allowed:
-                reason = "WORKLET_UNDECLARED"
+                code = reason = "WORKLET_UNDECLARED"
                 return self.envelope("call_error", call_id=call_id, code=reason)
             local_echo = self.local_echo and capability == ECHO_CAPABILITY and not self.worklet
             if not allowed or (not local_echo and self.dispatch is None):
@@ -155,6 +157,7 @@ class InvocationProtocol:
                     del self._actions[call_id]
                     raise error.cause from None
                 except CallError as error:
+                    code = error.code
                     size = error.result_size
                     reason = error.audit_reason
                     server = error.audit_server
@@ -193,6 +196,8 @@ class InvocationProtocol:
                 return reply
             return self.envelope("call_result", call_id=call_id, result=result)
         finally:
+            if self.capture_call is not None:
+                self.capture_call(capability, message["args"], outcome, code or outcome)
             if self.audit is not None:
                 record = {
                     "call_id": call_id,

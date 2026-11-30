@@ -22,6 +22,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
 from .capture import CaptureStore, sidecar
+from .recordings import Recordings, review_recording
 from .credentials import REMOTE_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
 from .credentials import cloud
 from .host_config import ConfigError, ServerConfig, load_config, validate_config
@@ -557,20 +558,40 @@ class ConfiguredHost:
         return {key: route[0] for key, route in routes.items()
                 if allowed is None or key in allowed}
 
+    @property
+    def capture_secrets(self):
+        with self._lock:
+            return self._secrets
+
     def worklets(self, allowed=None, *, details=False):
         with self._lock:
             capabilities = self._worklet_capabilities(self._routes(), allowed)
-            return self._worklets.entries(capabilities, self._secrets, details=details)
+            entries = self._worklets.entries(capabilities, self._secrets, details=details)
+            path, secrets = self._ledger_path, self._secrets
+        if details:
+            for entry in entries:
+                proposal = entry.get("proposal")
+                recording = proposal.get("recording") if isinstance(proposal, dict) else None
+                if recording:
+                    try:
+                        data = Recordings(path).get(recording, secrets)
+                    except ConfigError as error:
+                        entry["recording_message"] = str(error)
+                    else:
+                        entry["recording_steps"] = review_recording(data, entry["source"])
+        return entries
 
     def propose_worklet(self, name, description, input_schema, source, allowed, *,
-                       proposed_by="Unknown proposer", source_run=None):
+                       proposed_by="Unknown proposer", source_run=None, recording=None):
         with self._worklet_write_lock:
             with self._lock:
                 worklets = self._worklets
                 capabilities = self._worklet_capabilities(self._routes(), allowed)
-                secrets = self._secrets
+                secrets, path = self._secrets, self._ledger_path
+            if recording is not None:
+                Recordings(path).get(recording, secrets)
             return worklets.propose(name, description, input_schema, source, capabilities, secrets,
-                                   proposed_by=proposed_by, source_run=source_run)
+                                   proposed_by=proposed_by, source_run=source_run, recording=recording)
 
     def change_worklet(self, action, name, revision, operator, console_secrets):
         with self._worklet_write_lock:
@@ -632,6 +653,7 @@ class ConfiguredHost:
                 if capture_run is not None:
                     capture_run.source = worklet["source"]
             if capture_run is not None:
+                capture_run.classes = {name: route[0].classification for name, route in routes.items()}
                 capture_run.routes = {
                     name: (slot.config.name, slot.config.namespace)
                     for name, (_, slot, _, _) in routes.items()

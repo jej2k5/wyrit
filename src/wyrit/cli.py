@@ -133,6 +133,9 @@ def status(args, *, doctor=False):
     if not detected:
         checks.append((False, "No MCP clients found. Install Claude Code, Claude Desktop, or Cursor."))
     for client in detected:
+        for path in client.skill_paths():
+            if path.is_file():
+                checks.append((True, f"Installed skill at {path}."))
         try:
             registered = "wyrit" in client.read()[1].get("mcpServers", {})
         except OperatorError as error:
@@ -189,6 +192,8 @@ def setup(args):
         for client in detected:
             print(f"{client.name} ({client.path})")
             print(client.plan(entry))
+            for path in client.skill_paths():
+                print(path)
         return 0
 
     config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -213,6 +218,7 @@ def setup(args):
     for client in detected:
         try:
             client.change(entry, yes=args.yes)
+            client.change_skills("install", yes=args.yes)
         except OperatorError as error:
             print(error, file=sys.stderr)
             failed = True
@@ -260,6 +266,7 @@ def uninstall(args):
                 raise OperatorError(f"Could not read credential settings in {config}. Fix the TOML and retry.") from None
     for client in clients():
         client.change(None, yes=args.yes)
+        client.change_skills("remove", yes=args.yes)
     if args.purge and loaded is not None:
         try:
             purge_credentials(loaded)
@@ -323,7 +330,10 @@ def main(argv=None):
         if args.command in {"status", "doctor"}:
             return status(args, doctor=args.command == "doctor")
         if args.command == "update":
-            return update(args.config, args.ref)
+            update(args.config, args.ref)
+            for client in clients():
+                client.change_skills("refresh")
+            return 0
         return {"setup": setup, "console": console, "uninstall": uninstall}[args.command](args)
     except (OperatorError, ConfigError) as error:
         print(error, file=sys.stderr)

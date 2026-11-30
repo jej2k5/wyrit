@@ -67,6 +67,15 @@ class CaptureStore:
                         db.execute("""CREATE TABLE IF NOT EXISTS sources (
                             run TEXT PRIMARY KEY, created REAL, expires REAL, source TEXT, servers TEXT)""")
                         db.execute("CREATE INDEX IF NOT EXISTS sources_expiry ON sources (expires)")
+                        db.execute("""CREATE TABLE IF NOT EXISTS recording_sessions (
+                            id TEXT PRIMARY KEY, until REAL)""")
+                        db.execute("""CREATE TABLE IF NOT EXISTS recordings (
+                            id TEXT PRIMARY KEY, session TEXT, name TEXT, goal TEXT, started REAL,
+                            closed REAL, expires REAL)""")
+                        db.execute("""CREATE TABLE IF NOT EXISTS recording_steps (
+                            run TEXT PRIMARY KEY, created REAL, expires REAL, data TEXT, servers TEXT, explicit INTEGER)""")
+                        db.execute("""CREATE TABLE IF NOT EXISTS recording_links (
+                            recording TEXT, position REAL, run TEXT, pending INTEGER, PRIMARY KEY (recording, run))""")
                     yield db
             finally:
                 db.close()
@@ -86,6 +95,14 @@ class CaptureStore:
             else:
                 db.execute("DELETE FROM settings WHERE server = ?", (server,))
                 db.execute("DELETE FROM payloads WHERE server = ?", (server,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'recording_steps'").fetchone():
+                scope = """WHERE explicit = 0 AND EXISTS (
+                           SELECT 1 FROM json_each(recording_steps.servers) WHERE value = ?)"""
+                if seconds:
+                    db.execute("UPDATE recording_steps SET expires = min(expires, created + ?) " + scope,
+                               (seconds, server))
+                else:
+                    db.execute("DELETE FROM recording_steps " + scope, (server,))
 
     def configure_source(self, server, seconds):
         if type(seconds) is not int or not 0 <= seconds <= DEFAULT_SOURCE_SECONDS:
@@ -102,6 +119,12 @@ class CaptureStore:
                               SET data = CAST(json_remove(CAST(data AS TEXT), '$.source') AS BLOB)
                               WHERE server = ? AND json_type(CAST(data AS TEXT), '$.source') IS NOT NULL""",
                            (server,))
+            step_scope = scope.replace("sources.servers", "recording_steps.servers")
+            if seconds:
+                db.execute("UPDATE recording_steps SET expires = min(expires, created + ?) " + step_scope,
+                           (seconds, server))
+            else:
+                db.execute("DELETE FROM recording_steps " + step_scope, (server,))
             self._purge(db)
 
     @staticmethod
@@ -186,6 +209,11 @@ class CaptureStore:
         db.execute("DELETE FROM payloads WHERE expires <= ?", (now,))
         if self._has_sources(db):
             db.execute("DELETE FROM sources WHERE expires <= ?", (now,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'recordings'").fetchone():
+            db.execute("DELETE FROM recording_steps WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM recordings WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM recording_links WHERE recording NOT IN (SELECT id FROM recordings)")
+            db.execute("DELETE FROM recording_sessions WHERE until <= ?", (now,))
 
     def purge(self):
         with self._database() as db:
@@ -215,9 +243,15 @@ class CaptureStore:
 class RunCapture:
     """Keep source separate from opted-in call payloads."""
 
-    def __init__(self, run_id, source):
+    def __init__(self, run_id, source, *, recordings=None, session=None):
         self.run_id = run_id
         self.source = source
+        self.recordings = recordings
+        self.session = session
+        self.classes = {}
+        self.calls = []
+        self.recording = None
+        self.position = None
         self.policies = {}
         self.source_policies = {}
         self.routes = {}
@@ -231,6 +265,8 @@ class RunCapture:
         try:
             self.policies = self.store.policies()
             self.source_policies = self.store.source_policies()
+            if self.recordings is not None and self.recordings.path == self.store.path:
+                self.position, self.recording = self.recordings.admit(self.session, self.run_id)
         except (OSError, sqlite3.Error, ValueError):
             pass
 
@@ -254,11 +290,32 @@ class RunCapture:
             if self.pending is not None:
                 captured["result"] = result
 
-    def finish(self, actions=()):
+    def called(self, capability, arguments, outcome, code):
+        if self.position is None:
+            return
+        available = bool(self.recording or self.routes.get(capability) in self.policies)
+        self.calls.append({"capability": capability, "arguments": arguments if available else None,
+                           "arguments_available": available, "outcome": outcome, "code": code,
+                           "class": self.classes.get(capability)})
+
+    def finish(self, actions=(), status=None):
         with self.lock:
             pending, self.pending = self.pending, None
         secrets = self.secrets.union(self.current_secrets())
-        if _contains_secret(self.source, secrets) or contains_credential(self.source):
+        servers = {self.routes[action["capability"]] for action in actions
+                   if action.get("capability") in self.routes}
+        if self.position is not None:
+            try:
+                self.recordings.save_step({
+                    "run_id": self.run_id, "source": self.source if len(self.source) <= MESSAGE_BYTES else None,
+                    "calls": self.calls,
+                    "outcome": status,
+                }, servers, self.source_policies, self.policies, self.recording, self.position, secrets)
+            except (OSError, sqlite3.Error, ValueError, RecursionError):
+                pass
+        if (_contains_secret(self.source, secrets) or contains_credential(self.source)
+                or any(_contains_secret(list(server), secrets) or contains_credential(list(server))
+                       for server in servers)):
             return "withheld"
         for key, setting, data, created in pending:
             try:
@@ -267,8 +324,6 @@ class RunCapture:
                 pass
         try:
             if len(self.source.encode()) <= MESSAGE_BYTES:
-                servers = {self.routes[action["capability"]] for action in actions
-                           if action.get("capability") in self.routes}
                 self.store.save_source(self.run_id, self.source, servers, self.source_policies)
         except (OSError, sqlite3.Error, ValueError):
             pass

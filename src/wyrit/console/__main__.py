@@ -22,6 +22,7 @@ from ..host_config import ConfigError, load_config
 from ..ledger import read_ledger
 from ..mcp_adapter import _contains_secret
 from ..worklets import REVIEW_STATES
+from ..recordings import Recordings, draft
 from .configuration import Configuration
 from .monitoring import Monitoring, WINDOWS, active_health, matching_runs
 from .overview import overview
@@ -276,6 +277,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             "source_overrides": sum(seconds != DEFAULT_SOURCE_SECONDS for _, (seconds, _) in policies),
             "payload_servers": len(payload_policies),
         }
+        snapshot["recording_sessions"] = Recordings(monitor.path).sessions()
         snapshot["health_record_error"] = host.health_record_error
         return snapshot
 
@@ -313,6 +315,41 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         source_run = {key: record[key] for key in ("outcome", "started_at", "ended_at")}
         return configuration.host.propose_worklet(*proposal, None, proposed_by=proposer, source_run=source_run)
 
+    def recording_action(self, action, request):
+        monitor = self.server.monitoring()
+        configuration = self.server.configuration
+        store = Recordings(monitor.path)
+        secrets = configuration.secrets | configuration.host.capture_secrets
+        if action == "record_selected":
+            refs = request.get("refs")
+            if not isinstance(refs, list) or not 1 <= len(refs) <= 100:
+                raise ConfigError("Select between one and 100 runs.")
+            rows = []
+            for ref in refs:
+                row = self.monitor_record(monitor, ref, request.get("epoch"))
+                if not ref.startswith("r"):
+                    raise ConfigError("Select runs from the Runs page.")
+                rows.append(row["record"])
+            runs = {row["run_id"]: row for row in rows}
+            ordered = sorted(runs.values(), key=lambda row: row["started_at"])
+            classes = {cap.id: cap.classification for cap, _ in configuration.host.catalog(None)}
+            recording = store.select(ordered, secrets, classes=classes,
+                                     capture_servers=self.server.capture_servers())
+        elif action == "start_recording":
+            return store.start(request.get("session"), request.get("name"), request.get("goal"), secrets)
+        elif action == "stop_recording":
+            recording = store.close(request.get("session"), secrets=secrets)
+        else:
+            proposal = [request.get(key) for key in ("name", "description", "input_schema", "source")]
+            proposer = request.get("operator", "Console operator")
+            if _contains_secret([*proposal, proposer], secrets):
+                raise ConfigError("Remove sensitive data before submitting for review.")
+            if not isinstance(request.get("recording"), str):
+                raise ConfigError("Choose a recording for this proposal.")
+            return configuration.host.propose_worklet(*proposal, None, proposed_by=proposer,
+                                                       recording=request["recording"])
+        return {"recording": recording, "draft": draft(recording)}
+
     def do_POST(self):
         if self.path not in {"/api/config", "/api/credentials", "/api/mcpxy"}:
             self.reply(404, {"error": "Use a console change endpoint."})
@@ -347,6 +384,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def apply(self, request):
         action = request.get("action")
+        if action in ("record_selected", "start_recording", "stop_recording", "propose_recording"):
+            return self.recording_action(action, request)
         if action == "save_captured_source":
             return self.save_captured_source(request)
         if action in {"approve_worklet", "reject_worklet", "retire_worklet", "restore_worklet",

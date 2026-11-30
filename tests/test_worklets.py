@@ -16,6 +16,8 @@ from src.wyrit.configured_host import configured_host
 from src.wyrit.host_config import ConfigError, load_config
 from src.wyrit.ledger import read_ledger
 from src.wyrit.mcp_server import create_server
+from src.wyrit.recordings import DEFAULT_SOURCE_SECONDS, Recordings, draft
+from src.wyrit.runtime import RunResult
 from src.wyrit.worklets import source_digest
 from test_budgets import PEER
 from test_live_sessions import FIXTURE
@@ -125,6 +127,58 @@ class WorkletTests(unittest.TestCase):
     def description(self):
         return next(tool.description for tool in self.portal.call(self.client.list_tools).tools
                     if tool.name == "execute")
+
+    def test_proposal_links_recording_and_reports_dropped_step(self):
+        now = [1000]
+        store = Recordings(self.host.ledger_path, clock=lambda: now[0])
+        store.heartbeat("test-session")
+        recording = store.start("test-session", "Lookup", "Find a number")["id"]
+        for index, (outcome, code) in enumerate((("FAILED", "TOOL_ERROR"), ("SUCCESS", "SUCCEEDED"))):
+            run = str(index)
+            position, active = store.admit("test-session", run)
+            store.save_step({"run_id": run, "source": "return null;", "outcome": outcome,
+                             "calls": [{"capability": "peer.original", "class": "read",
+                                        "outcome": "FAILED" if index == 0 else "SUCCEEDED",
+                                        "code": code, "arguments_available": True,
+                                        "arguments": {"number": 1}}]},
+                            set(), {}, {}, active, position, ())
+        stopped = store.close("test-session")
+        request = self.proposal(draft(stopped)["source"])
+        with patch("src.wyrit.configured_host.Recordings", return_value=store):
+            missing = self.call("propose_worklet", **request, recording="0" * 32)
+            self.assertTrue(missing.isError)
+            self.assertFalse(self.path.exists())
+            now[0] += DEFAULT_SOURCE_SECONDS
+            expired = self.call("propose_worklet", **request, recording=recording)
+            self.assertTrue(expired.isError)
+            self.assertIn("expired", expired.content[0].text)
+            self.assertFalse(self.path.exists())
+            now[0] -= DEFAULT_SOURCE_SECONDS
+            proposed = self.result("propose_worklet", **request, recording=recording)
+            self.assertEqual(proposed["recording"], recording)
+            worklet, = self.host.worklets(details=True)
+        self.assertEqual(worklet["proposal"]["recording"], recording)
+        self.assertEqual(worklet["state"], "pending")
+        self.assertEqual([step["dropped"] for step in worklet["recording_steps"]], [True, False])
+        self.assertEqual(worklet["recording_steps"][0]["calls"][0]["code"], "TOOL_ERROR")
+
+    def test_recording_captures_an_approved_worklet_run(self):
+        self.result("propose_worklet", **self.proposal('return await tools.call("peer.original", args);'))
+        self.approve()
+
+        def fake_guest(source, *, _capture, arguments, **unused):
+            _capture.called("peer.original", arguments, "SUCCEEDED", "SUCCEEDED")
+            _capture.finish([{"capability": "peer.original"}], "SUCCESS")
+            return RunResult("SUCCESS")
+
+        self.result("start_recording", name="Lookup", goal="Run the saved lookup")
+        with patch("src.wyrit.embed.run_javascript", side_effect=fake_guest):
+            run = self.result("run_worklet", name="test-worklet", arguments={"number": 4})
+        stopped = self.result("stop_recording")
+        step, = stopped["recording"]["steps"]
+        self.assertEqual(step["run_id"], run["run_id"])
+        self.assertEqual(step["source"], 'return await tools.call("peer.original", args);')
+        self.assertEqual(step["calls"][0]["arguments"], {"number": 4})
 
     def test_proposal_discovery_and_drift(self):
         tools = {tool.name for tool in self.portal.call(self.client.list_tools).tools}
