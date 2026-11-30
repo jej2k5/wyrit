@@ -14,7 +14,13 @@ COPY src/ src/
 RUN python3 -m pip install --no-cache-dir .
 COPY bench/ bench/
 COPY tests/ tests/
-COPY scripts/verify-linux.sh scripts/verify-linux.sh
+COPY README.md package.json wyrit.example.toml ./
+COPY .github/ .github/
+COPY bin/ bin/
+COPY docs/ docs/
+COPY examples/ examples/
+COPY prompts/ prompts/
+COPY scripts/demo.py scripts/docker-seccomp-profile.py scripts/verify-linux-container.sh scripts/verify-linux.sh scripts/
 # Tests create scratch directories under the working directory.
 RUN chown wyrit /opt/wyrit
 

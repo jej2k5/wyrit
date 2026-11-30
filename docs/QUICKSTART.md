@@ -2,7 +2,7 @@
 
 ## Install and set up
 
-Install Node.js, npm, Git, and either Claude Code or Codex first. On Linux, follow the [native sandbox verification handoff](HANDOFF_PHASE_19.md) before running agent scripts.
+Install Node.js, npm, Git, and either Claude Code or Codex first. On Linux, follow the [Linux sandbox verification guide](LINUX.md) before running agent scripts.
 
 ```sh
 npx github:jej2k5/wyrit --no-open
