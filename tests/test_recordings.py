@@ -4,8 +4,10 @@ from contextlib import contextmanager
 from importlib.resources import files
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import stat
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -39,6 +41,24 @@ class RecordingTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.ledger = self.directory / "runs.jsonl"
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required to parse a worklet draft")
+    def test_draft_argument_literals_round_trip(self):
+        arguments = {
+            "query": 'A "quote"\nand café 雪',
+            "__proto__": {"nested": [True, None, {"__proto__": "own property"}]},
+        }
+        generated = draft({"steps": [{"outcome": "SUCCESS", "calls": [{
+            "capability": "demo.lookup", "class": "read", "outcome": "SUCCEEDED",
+            "arguments": arguments, "arguments_available": True,
+        }]}]})["source"]
+        self.assertNotIn("JSON.parse", generated)
+        result = subprocess.run(
+            ["node", "--input-type=module", "-"],
+            input="const tools = {call: (_, args) => console.log(JSON.stringify(args))};\n" + generated,
+            text=True, capture_output=True, check=True, timeout=10,
+        )
+        self.assertEqual(json.loads(result.stdout), arguments)
 
     def test_session_records_success_failure_and_retry(self):
         capability = Capability("demo.lookup", "Look up a value", {}, {}, classification="read")

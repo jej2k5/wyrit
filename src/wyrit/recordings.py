@@ -317,7 +317,7 @@ class Recordings(CaptureStore):
                 steps.append({"run_id": run, "outcome": "Pending" if pending else "Unavailable",
                               "source": None, "calls": []})
         return {"id": recording, "name": redact(name, secrets)[0], "goal": redact(goal, secrets)[0],
-                "steps": steps, "closed_at": closed, "close_reason": reason,
+                "steps": steps, "started_at": started, "closed_at": closed, "close_reason": reason,
                 "notice": STOP_NOTICES.get(reason), "incomplete": bool(missing), "missing_runs": missing}
 
     @staticmethod
@@ -388,7 +388,7 @@ class Recordings(CaptureStore):
                         "SELECT 1 FROM recording_steps WHERE run = ? AND expires > ?",
                         (run, now)).fetchone():
                     step = {"run_id": run, "source": source[0], "outcome": row["outcome"],
-                            "calls": [{"capability": call.get("capability"), "code": call["outcome"],
+                            "calls": [{"capability": call.get("capability"), "code": call.get("code", call["outcome"]),
                                        "outcome": call["outcome"], "arguments_available": False}
                                       for call in row["actions"]]}
                     calls = defaultdict(list)
@@ -425,6 +425,18 @@ _TYPES = {str: "string", int: "integer", float: "number", bool: "boolean",
           list: "array", dict: "object", type(None): "null"}
 
 
+def _js_literal(value):
+    if isinstance(value, dict):
+        # A computed key keeps "__proto__" as an own property.
+        return "{" + ", ".join(
+            ('["__proto__"]' if key == "__proto__" else json.dumps(key)) + ": " + _js_literal(item)
+            for key, item in value.items()
+        ) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_js_literal, value)) + "]"
+    return json.dumps(value, allow_nan=False)
+
+
 def draft(recording):
     source, dropped = [], []
     candidates, capabilities = {}, {}
@@ -451,8 +463,7 @@ def draft(recording):
                 if number not in candidate["steps"]:
                     candidate["steps"].append(number)
             capabilities[capability] = call["class"]
-            # JSON.parse preserves an own "__proto__" property.
-            lines.append(f"await tools.call({json.dumps(capability)}, JSON.parse({json.dumps(json.dumps(arguments))}));")
+            lines.append(f"await tools.call({json.dumps(capability)}, {_js_literal(arguments)});")
         if lines:
             source.extend([f"// Recorded step {number}", *lines])
         else:

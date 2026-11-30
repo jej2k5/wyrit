@@ -4,7 +4,7 @@
     {
       "name": "Open Runs",
       "open": "/runs",
-      "expect": "Harbor ticket triage",
+      "expect": "Open recording",
       "hold": 2
     },
     {
@@ -14,8 +14,8 @@
       "hold": 2
     },
     {
-      "name": "Read the steps and draft",
-      "click": "Recording and draft details",
+      "name": "Show the raw recording and draft",
+      "click": "Show raw data",
       "expect": "dropped_steps",
       "hold": 3
     }

@@ -711,6 +711,14 @@ function timeLabel(seconds) {
   return new Date(seconds * 1000).toLocaleString();
 }
 
+function localMinute(value) {
+  if (value == null) return node("span", "—");
+  const date = new Date(typeof value === "number" ? value * 1000 : value);
+  const time = node("time", date.toLocaleString(undefined, {dateStyle: "short", timeStyle: "short"}));
+  time.title = String(value);
+  return time;
+}
+
 function capabilityName(name) {
   if (name == null) return "—";
   const label = node("span", undefined, "capability-name mono");
@@ -777,15 +785,44 @@ function showRecording({recording, draft}) {
     panel.hidden = true;
   };
   const data = node("details");
-  data.append(node("summary", "Recording and draft details"),
+  data.append(node("summary", "Show raw data"),
     node("pre", JSON.stringify({recording, draft}, null, 2), "run-source"));
-  panel.replaceChildren(node("h3", "Worklet draft"), node("p", recording.name),
-    node("p", "Recording ID " + recording.id, "mono"),
+  const started = node("p", "Started ");
+  started.append(localMinute(recording.started_at));
+  const stopped = node("p", "Stopped ");
+  stopped.append(localMinute(recording.closed_at));
+  const script = node("pre", undefined, "run-source");
+  script.append(node("code", draft.source));
+  panel.replaceChildren(node("h3", recording.name), node("p", recording.goal), started, stopped,
+    node("p", recording.incomplete ? "Incomplete" : recording.closed_at == null ? "In progress" : "Complete"),
+    node("h4", "Recorded steps"), table(["Step", "Run", "Calls", "Draft"],
+      recording.steps.map((step, index) => {
+        const run = node("div", step.outcome);
+        run.append(node("div", step.run_id, "mono prose"));
+        return [index + 1, run, recordedCalls(step.calls),
+          draft.dropped_steps.includes(index + 1) ? "Dropped" : "Kept"];
+      }), "No recorded steps."),
+    node("h4", "Candidate inputs"), table(["Name", "Values seen", "Steps"],
+      draft.candidate_inputs.map(input => [
+        input.name, input.values.map(value => JSON.stringify(value)).join(", "), input.steps.join(", "),
+      ]), "No candidate inputs."),
+    node("h4", "Worklet draft"), script,
     data, saveSourceForm(draft.source, {action: "propose_recording", recording: recording.id}, close));
   if (recording.notice) panel.insertBefore(node("p", recording.notice), data);
   if (recording.incomplete) panel.insertBefore(node("p",
     "Recording is incomplete. Missing runs " + recording.missing_runs.join(", ") + "."), data);
   panel.scrollIntoView({block: "nearest"});
+}
+
+function recordedCalls(calls) {
+  if (!calls.length) return "No calls";
+  const list = node("div");
+  for (const call of calls) {
+    const result = call.code && call.code !== call.outcome ? call.outcome + " · " + call.code : call.outcome;
+    list.append(node("div", (call.capability ?? "Redacted") + " " + result +
+      (call.redacted ? " (redacted)" : "")));
+  }
+  return list;
 }
 
 let sessionList = "";
@@ -857,6 +894,16 @@ function runCard(row, preview) {
   select.type = "checkbox";
   select.setAttribute("aria-label", "Select run " + run.run_id.slice(0, 8));
   summary.append(fields, select);
+  article.addEventListener("click", event => {
+    if (event.defaultPrevented || event.target.closest("a, button, input, label, select, textarea") ||
+        (event.target.closest("summary") && !summary.contains(event.target))) return;
+    if (summary.contains(event.target)) {
+      event.preventDefault();
+      article.open = !article.open;
+    } else if (!article.open) {
+      article.open = true;
+    }
+  });
   const source = node("pre", undefined, "run-source");
   const save = node("div");
   const unavailable = run.source_status === "withheld" ?
@@ -885,7 +932,22 @@ function runCard(row, preview) {
   article.append(table(["Call", "Capability", "Outcome", "Duration", "Result size"],
     run.actions.map((action, index) => {
       const status = outcome(action.outcome);
-      if (action.reason) status.append(node("div", action.reason, "prose"));
+      const code = action.code ??
+        (run.actions.length === 1 && action.outcome === "FAILED" && run.reason === "TOOL_ERROR" ? run.reason : null);
+      if (code && code !== action.outcome) status.append(node("div", code, "mono"));
+      const messages = {
+        DENIED: "Capability call denied.",
+        DISPATCH_UNAVAILABLE: "Capability dispatch unavailable.",
+        INVALID_ARGUMENTS: "Invalid capability arguments.",
+        WORKLET_UNDECLARED: "Capability is missing from the worklet declaration.",
+        TOOL_ERROR: "Capability tool reported an error.",
+        OUTCOME_UNKNOWN: "Capability outcome unknown.",
+        INVALID_RESULT: "Invalid capability response.",
+        CALL_TIMEOUT: "Capability call timed out.",
+        RESULT_TOO_LARGE: "Capability response too large.",
+      };
+      if (Object.hasOwn(messages, code)) status.append(node("div", messages[code], "prose"));
+      if (action.reason && action.reason !== code) status.append(node("div", action.reason, "prose"));
       if (action.outcome === "UNKNOWN") status.append(node("div", "Check the downstream system.", "prose"));
       return [action.call_id ?? index + 1, capabilityName(action.capability), status,
         elapsed(action.duration_seconds), action.result_size_bytes == null ? "—" : action.result_size_bytes + " B"];
@@ -1269,25 +1331,28 @@ async function renderWorklets() {
     if (inQueue && worklet.revision) {
       const proposal = worklet.proposal;
       const sourceRun = proposal?.source_run;
-      fields.append(node("span", proposal ?
-        "Proposed by " + proposal.proposed_by + " on " + proposal.proposed_at : "Proposal details unavailable.",
-      "wide muted"));
+      const proposed = node("span", proposal ?
+        "Proposed by " + proposal.proposed_by + " on " : "Proposal details unavailable.", "wide muted");
+      if (proposal) proposed.append(localMinute(proposal.proposed_at));
+      fields.append(proposed);
       const capabilities = Object.entries(worklet.capabilities).map(([id, record]) => {
         const classification = worklet.current_capabilities[id]?.class ?? (record.class + ", unavailable");
         return id + " (" + classification + ")";
       });
       fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No capability calls.", "wide mono"));
-      fields.append(node("span", sourceRun ?
-        "Source run " + sourceRun.outcome + " · " + timeLabel(sourceRun.ended_at) + " · " +
-          elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)) : proposal?.recording ?
-          "Recording " + proposal.recording : "No source run recorded.", "wide muted"));
+      const origin = node("span", sourceRun ? "Source run " + sourceRun.outcome + " · " : proposal?.recording ?
+        "Recording " + proposal.recording : "No source run recorded.", "wide muted");
+      if (sourceRun) origin.append(localMinute(sourceRun.ended_at),
+        " · " + elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)));
+      fields.append(origin);
     }
     if (!inQueue) {
       const {runs, success_rate, last_run, average_duration} = worklet.stats;
+      const lastRun = node("span", "Last run ");
+      lastRun.append(localMinute(last_run));
       fields.append(node("span", runs + (runs === 1 ? " run" : " runs") + " · " +
         (success_rate == null ? "Success rate —" : (success_rate * 100).toFixed(1) + "% succeeded")),
-      node("span", "Last run " + (last_run == null ? "—" : timeLabel(last_run))),
-      node("span", "Average duration " + (average_duration == null ? "—" : elapsed(average_duration))));
+      lastRun, node("span", "Average duration " + (average_duration == null ? "—" : elapsed(average_duration))));
     }
     summary.append(fields);
     detail.append(summary);
@@ -1295,11 +1360,14 @@ async function renderWorklets() {
       const review = Array.isArray(worklet.reviews) ? worklet.reviews.at(-1) : null;
       if (review?.action) {
         const {action, operator, revision, at} = review;
-        detail.append(node("p", "Last review action " + action + " by " + operator + " on " + at),
+        const reviewed = node("p", "Last review action " + action + " by " + operator + " on ");
+        reviewed.append(localMinute(at));
+        detail.append(reviewed,
           node("p", "Reviewed revision " + revision, "mono prose"));
       } else if (worklet.approval) {
-        detail.append(node("p", "Approval recorded by " + worklet.approval.approved_by +
-          " on " + worklet.approval.approved_at));
+        const approved = node("p", "Approval recorded by " + worklet.approval.approved_by + " on ");
+        approved.append(localMinute(worklet.approval.approved_at));
+        detail.append(approved);
       }
       detail.append(node("h3", "Source"), node("pre", worklet.source, "run-source"));
       if (worklet.proposal?.proposer_note) {
@@ -1314,8 +1382,7 @@ async function renderWorklets() {
           ["Step", "Run", "Calls", "Proposed source"],
           worklet.recording_steps.map(step => [
             String(step.number), step.outcome,
-            step.calls.map(call => (call.capability ?? "Redacted") + " " + call.code +
-              (call.redacted ? " (redacted)" : "")).join(", ") || "No calls",
+            recordedCalls(step.calls),
             step.dropped ? "Dropped" : "Referenced",
           ]), "No recorded steps."));
       }

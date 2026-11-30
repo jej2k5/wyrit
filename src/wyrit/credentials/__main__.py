@@ -128,9 +128,14 @@ def _parser(default_config=Path("wyrit.toml"), prog="python -m wyrit.credentials
 
 
 def main(argv=None, *, default_config=Path("wyrit.toml"), prog="python -m wyrit.credentials"):
-    args = _parser(default_config, prog).parse_args(argv)
+    args = _parser(None if callable(default_config) else default_config, prog).parse_args(argv)
     try:
-        config = load_config(args.config, resolve_environment=args.action == "test",
+        try:
+            path = args.config if args.config is not None else default_config()
+        except ConfigError as error:
+            print(error, file=sys.stderr)
+            return 1
+        config = load_config(path, resolve_environment=args.action == "test",
                              test_server=args.name if args.action == "test" else None)
         if args.action == "stores":
             _stores(config)

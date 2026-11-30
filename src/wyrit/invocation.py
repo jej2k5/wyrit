@@ -141,7 +141,8 @@ class InvocationProtocol:
                 return self.envelope("call_error", call_id=call_id, code=reason)
             local_echo = self.local_echo and capability == ECHO_CAPABILITY and not self.worklet
             if not allowed or (not local_echo and self.dispatch is None):
-                return self.envelope("call_error", call_id=call_id, code="DENIED",
+                code = "DENIED"
+                return self.envelope("call_error", call_id=call_id, code=code,
                                      reason="NOT_AUTHORIZED")
 
             if local_echo:
@@ -206,6 +207,8 @@ class InvocationProtocol:
                     "duration_seconds": time.monotonic() - start,
                     "result_size_bytes": size,
                 }
+                if code in CALL_CODES or code == "WORKLET_UNDECLARED":
+                    record["code"] = code
                 if reason is not None:
                     record["reason"] = reason
                 if server is not None:

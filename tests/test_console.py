@@ -20,11 +20,12 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from src.wyrit.recordings import Recordings
+from src.wyrit.recordings import Recordings, draft
 from src.wyrit.capture import DEFAULT_SOURCE_SECONDS, CaptureStore, sidecar
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.__main__ import ConsoleServer, config_identity
 from src.wyrit.credentials import Reference, fingerprint
+from src.wyrit.demo import seed_demo
 from src.wyrit.host_config import load_config
 from src.wyrit.ledger import append_record, open_ledger, read_ledger
 from src.wyrit.worklets import Worklets
@@ -911,7 +912,7 @@ const worklets = [
   ...["runnable", "rejected", "retired"].map(state => ({name: state, state, stats})),
   {name: "publisher", state: "stale", reason: "Capability peer.publish classification changed from read to write.",
     description: "Publish the approved update.", revision: "current", source, input_schema: {type: "object"},
-    proposal: {proposed_by: "Agent", proposed_at: "2026-11-25", source_run: {
+    proposal: {proposed_by: "Agent", proposed_at: "2026-11-25T01:56:58.484846+00:00", source_run: {
       outcome: "SUCCESS", started_at: 1, ended_at: 4}},
     capabilities: {"peer.publish": {class: "read"}}, current_capabilities: {"peer.publish": {class: "write"}}, stats},
   ...["pending", "unapproved"].map(state => ({name: state, state, stats})),
@@ -922,9 +923,10 @@ const context = vm.createContext({document, titles: {worklets: "Worklets"},
   request: async () => ({worklets}), table: () => new Element(), capabilityName: value => value});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
+const date = code.slice(code.indexOf("function localMinute("), code.indexOf("function capabilityName("));
 const render = code.slice(code.indexOf("async function renderWorklets("),
   code.indexOf("document.querySelector('[data-target=\"worklets\"]')"));
-vm.runInContext(elements + render + "renderWorklets();", context).then(() => {
+vm.runInContext(elements + date + render + "renderWorklets();", context).then(() => {
   assert.deepEqual(panels.health.children.map(child => child.textContent),
     ["Approved 1", "Pending 2", "Unapproved 1", "Stale 1", "Rejected 1", "Retired 1", "Needs review 4"]);
   const [queue, library] = panels.worklets.children;
@@ -937,40 +939,70 @@ vm.runInContext(elements + render + "renderWorklets();", context).then(() => {
   const [fields] = summary.children;
   assert.deepEqual(fields.children.map(child => child.textContent), [
     "publisher", "Stale", "Capability peer.publish classification changed from read to write.",
-    "Publish the approved update.", "Proposed by Agent on 2026-11-25", "peer.publish (write)",
-    "Source run SUCCESS · 4 · 3 s",
+    "Publish the approved update.", "Proposed by Agent on ", "peer.publish (write)",
+    "Source run SUCCESS · ",
   ]);
+  const [proposedAt] = fields.children[4].children;
+  assert.equal(proposedAt.title, worklets[3].proposal.proposed_at);
+  assert.equal(proposedAt.textContent, new Date(proposedAt.title).toLocaleString(undefined, {
+    dateStyle: "short", timeStyle: "short",
+  }));
   assert.equal(review.children.find(child => child.className === "run-source").textContent, source);
   assert.equal(library.children[0].textContent, "Library");
   assert.deepEqual(library.children[1].children[0].children[0].children.map(child => child.textContent),
-    ["runnable", "Approved", "2 runs · 50.0% succeeded", "Last run 5", "Average duration 2 s"]);
+    ["runnable", "Approved", "2 runs · 50.0% succeeded", "Last run ", "Average duration 2 s"]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """
         subprocess.run(["node", "-", str(asset)], input=script, text=True, check=True, capture_output=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for the feed rendering test")
-    def test_run_row_is_collapsed_and_shows_first_source_line(self):
+    def test_run_rows_and_demo_recording_render(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        _, host = seed_demo(root)
+        recordings = Recordings(host.ledger_path)
+        recording = recordings.get(recordings.finished()[0]["id"])
+        result = {"recording": recording, "draft": draft(recording)}
         script = r"""
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 class Element {
-  constructor(tag) { this.tag = tag; this.dataset = {}; this.children = []; if (tag === "details") this.open = false; }
-  append(...children) { this.children.push(...children); }
+  constructor(tag) {
+    this.tag = tag; this.dataset = {}; this.children = []; this.listeners = {};
+    if (tag === "details") this.open = false;
+  }
+  append(...children) {
+    for (const child of children) if (child instanceof Element) child.parent = this;
+    this.children.push(...children);
+  }
   setAttribute() {}
-  addEventListener() {}
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  scrollIntoView() {}
+  addEventListener(type, listener) { this.listeners[type] = listener; }
+  contains(target) { return target === this || this.children.some(child => child.contains?.(target)); }
+  closest(selector) {
+    return selector.split(", ").includes(this.tag) ? this : this.parent?.closest(selector);
+  }
+  click() {
+    const event = {target: this, preventDefault() { this.defaultPrevented = true; }};
+    for (let current = this; current; current = current.parent) current.listeners.click?.(event);
+  }
 }
+const panel = new Element("section");
 const document = {
   createElement: tag => new Element(tag),
   createTextNode: text => text,
-  getElementById: () => null,
+  getElementById: id => id === "recording-draft" ? panel : null,
 };
 const context = vm.createContext({document, URLSearchParams, setTimeout() {}, clearTimeout() {}});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
 const monitoring = code.slice(code.indexOf("let monitorEpoch"), code.indexOf("function renderMonitoring("));
-vm.runInContext(node + monitoring + 'function table() { return document.createElement("table"); }', context);
+vm.runInContext(node + monitoring + `
+  function table(headers, rows) { const table = node("table"); table.rows = rows; return table; }
+  saveSourceForm = () => node("form");
+`, context);
 const row = vm.runInContext(`
   runCard({ref: "r1", record: {
     run_id: "abcdef0123456789", started_at: 1, ended_at: 2, outcome: "SUCCESS",
@@ -988,8 +1020,49 @@ assert.equal(fields.children[4].className, "mono");
 assert.equal(fields.children[1].children[1].className, undefined);
 assert.equal(fields.children[5].textContent, "  const a = 1;");
 assert.equal(fields.children[1].children[1].textContent, "SUCCESS");
+summary.children[1].click();
+assert.equal(row.open, false);
+fields.children[2].click();
+assert.equal(row.open, true);
+const failed = vm.runInContext(`
+  runCard({ref: "r2", record: {
+    run_id: "archive", started_at: 1, ended_at: 2, outcome: "FAILED",
+    actions: [{capability: "tickets.fetch-archive", outcome: "FAILED", code: "TOOL_ERROR"}],
+  }}, null)
+`, context);
+assert.equal(failed.open, false);
+failed.click();
+assert.equal(failed.open, true);
+const [[, , status]] = failed.children.find(child => child.tag === "table").rows;
+assert.deepEqual(Array.from(status.children.slice(2), child => child.textContent),
+  ["TOOL_ERROR", "Capability tool reported an error."]);
+const result = JSON.parse(process.argv[3]);
+context.result = result;
+vm.runInContext("showRecording(result);", context);
+const [name, goal, started, stopped, complete] = panel.children;
+assert.equal(name.textContent, result.recording.name);
+assert.equal(goal.textContent, result.recording.goal);
+for (const [element, key] of [[started, "started_at"], [stopped, "closed_at"]]) {
+  const [time] = element.children;
+  assert.equal(time.title, String(result.recording[key]));
+  assert.equal(time.textContent, new Date(result.recording[key] * 1000).toLocaleString(undefined, {
+    dateStyle: "short", timeStyle: "short",
+  }));
+}
+assert.equal(complete.textContent, "Complete");
+const [steps, inputs] = panel.children.filter(child => child.tag === "table");
+assert.equal(steps.rows[0][3], "Kept");
+assert.equal(steps.rows[1][1].textContent, "FAILED");
+assert.equal(steps.rows[1][2].children[0].textContent, "tickets.close-ticket DENIED");
+assert.equal(steps.rows[1][3], "Dropped");
+assert.deepEqual(Array.from(inputs.rows[0]), ["queue", '"Harbor support"', "1"]);
+assert.equal(panel.children.find(child => child.tag === "pre").children[0].textContent, result.draft.source);
+const raw = panel.children.find(child => child.tag === "details");
+assert.equal(raw.open, false);
+assert.equal(raw.children[0].textContent, "Show raw data");
+assert.deepEqual(JSON.parse(raw.children[1].textContent), result);
 """
-        subprocess.run(["node", "-", str(asset)], input=script,
+        subprocess.run(["node", "-", str(asset), json.dumps(result)], input=script,
                        text=True, check=True, capture_output=True)
 
     def test_disabled_server_can_show_missing_header(self):

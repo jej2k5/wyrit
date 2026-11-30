@@ -1,6 +1,7 @@
 """Serve the real console with a temporary, offline host and fictional state."""
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import signal
 from tempfile import TemporaryDirectory
@@ -47,6 +48,10 @@ deny_writes = false
 """
 
 SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
+TICKET_QUERY = {"queue": "Harbor support"}
+TICKET_QUERY_SCHEMA = {
+    "type": "object", "properties": {"queue": {"type": "string"}}, "additionalProperties": False,
+}
 TOOLS = {
     "tickets": (
         ("list-open", "List open Harbor Tickets", "read", {"tickets": ["HBR-17", "HBR-24"]}),
@@ -66,7 +71,8 @@ class FictionalServer:
         self.results = {f"{config.namespace}.{name}": result
                         for name, _, _, result in TOOLS[config.namespace]}
         self.capabilities = tuple(
-            Capability(f"{config.namespace}.{name}", description, SCHEMA, True,
+            Capability(f"{config.namespace}.{name}", description,
+                       TICKET_QUERY_SCHEMA if name == "list-open" else SCHEMA, True,
                        {"tool_name": name}, classification=kind)
             for name, description, kind, _ in TOOLS[config.namespace]
         )
@@ -76,7 +82,7 @@ class FictionalServer:
         capability = next(tool for tool in self.capabilities if tool.id == capability_id)
         if capability.classification == "write" and self.config.deny_writes:
             raise CallError("DENIED", dispatched=False, audit_reason="WRITE_POLICY")
-        if args != {}:
+        if args != {} and (capability_id != "tickets.list-open" or args != TICKET_QUERY):
             raise CallError("INVALID_ARGUMENTS", dispatched=False)
         if time.monotonic() >= deadline:
             raise CallError("DISPATCH_UNAVAILABLE", dispatched=False)
@@ -114,10 +120,8 @@ class DemoHost(ConfiguredHost):
 
     def record_run(self, capability, *, recordings=None, session=None, worklet=None):
         run_id = uuid4().hex
-        source = f'return await tools.call("{capability}", {{}});'
-        if capability == "tickets.close-ticket":
-            source = ('try { ' + source + ' } catch (error) { '
-                      'if (error.code !== "DENIED") throw error; return null; }')
+        arguments = TICKET_QUERY if capability == "tickets.list-open" else {}
+        source = f'return await tools.call("{capability}", {json.dumps(arguments)});'
         self.scripts[source] = [capability]
         capture = RunCapture(run_id, source, recordings=recordings, session=session)
         if worklet:
@@ -130,14 +134,12 @@ class DemoHost(ConfiguredHost):
                                       deadline=time.monotonic() + 5, audit=audit,
                                       capture_call=capture.called, local_echo=False, worklet=bool(worklet))
         started = time.time()
-        reply = protocol.respond(protocol.envelope("call", call_id=1, capability=capability, args={}))
+        reply = protocol.respond(protocol.envelope("call", call_id=1, capability=capability, args=arguments))
         reason = reply.get("code")
-        if capability == "tickets.close-ticket" and reason == "DENIED":
-            reason = None
         outcome = "FAILED" if reason else "SUCCESS"
         capture.finish(audit, outcome)
         row = {"run_id": run_id, "started_at": started, "ended_at": time.time(),
-               "outcome": outcome, "reason": reason, "actions": audit}
+               "outcome": outcome, "reason": None if reason == "DENIED" else reason, "actions": audit}
         if worklet:
             row["worklet"] = worklet
         with open_ledger(path) as ledger:

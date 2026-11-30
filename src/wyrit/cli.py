@@ -13,18 +13,23 @@ import sys
 from uuid import uuid4
 
 from .cli_clients import OperatorError, clients
+from .host_config import ConfigError
 from .cli_install import (
     DEFAULT_SOURCE, executable_cache, installation, record_source, recorded_source, source_path, update, uv_tool,
 )
 
 
 def default_config():
-    home = Path.home()
-    if sys.platform == "win32":
-        root = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
-    else:
-        root = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    return root / "wyrit" / "wyrit.toml"
+    windows = sys.platform == "win32"
+    root = os.environ.get("APPDATA" if windows else "XDG_CONFIG_HOME")
+    if not root:
+        home = os.environ.get("USERPROFILE" if windows else "HOME")
+        if not home and windows:
+            home = os.environ.get("HOMEDRIVE", "") + os.environ.get("HOMEPATH", "")
+        if not home:
+            raise ConfigError("Wyrit could not find your home folder. Pass --config with the path to your config file.")
+        root = Path(home) / ("AppData/Roaming" if windows else ".config")
+    return Path(root) / "wyrit" / "wyrit.toml"
 
 
 def console_port(value):
@@ -299,7 +304,7 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("setup", "console", "mcp", "status", "update", "doctor", "credentials", "uninstall"):
         command = commands.add_parser(name)
-        command.add_argument("--config", type=Path, default=default_config())
+        command.add_argument("--config", type=Path)
         if name in {"setup", "console", "status", "doctor"}:
             command.add_argument("--port", type=console_port, default=4790)
         if name in {"setup", "console"}:
@@ -323,18 +328,17 @@ def main(argv=None):
     if arguments and arguments[0] == "credentials":
         from .credentials.__main__ import main as credentials_main
 
-        return credentials_main(arguments[1:], default_config=default_config(), prog="wyrit credentials")
+        return credentials_main(arguments[1:], default_config=default_config, prog="wyrit credentials")
 
     parser = build_parser()
     args = parser.parse_args(arguments)
-    from .host_config import ConfigError
 
     try:
         if args.command == "demo":
             from .demo import demo
 
             return demo(args)
-        args.config = args.config.expanduser().resolve()
+        args.config = (args.config if args.config is not None else default_config()).expanduser().resolve()
         if args.command == "mcp":
             from .mcp_server import main as mcp_main
 
