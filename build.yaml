@@ -118,7 +118,8 @@
     "documented": 37,
     "codex": 39,
     "linux-docker": 41,
-    "py311": 42
+    "py311": 42,
+    "app-tools": 43
   },
   "checkpoints": {
     "before_phases": [
@@ -756,6 +757,24 @@
           "src/",
           "tests/",
           "examples/container/Dockerfile",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 43,
+      "name": "Use the tools the app already has",
+      "prompt": "prompts/phases/phase-43-app-tools.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/REFERENCE.md",
+          "docs/CONSOLE.md",
+          "wyrit.example.toml",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"

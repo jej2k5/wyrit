@@ -80,6 +80,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    The shipped profile adds the four calls bubblewrap also needs (mount, umount2, pivot_root, sethostname), so the narrow verification passes unchanged.
 42. Works on Python 3.11
    The skills path works on Python 3.11, a test guards against newer-Python features, and `wyrit update` keeps the interpreter it is on.
+43. Use the tools the app already has
+   Wyrit uses the MCP servers of the app it runs in (Claude Code, Codex, Claude Desktop, Cursor), read from the app's own settings each start; nothing copied, moved or changed in the app.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -103,6 +105,7 @@ The documented milestone is phase 37.
 The codex milestone is phase 39.
 The linux-docker milestone is phase 41.
 The py311 milestone is phase 42.
+The app-tools milestone is phase 43.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -131,3 +134,5 @@ Found 2026-11-30: phase 40's narrow profile fails ("Failed to make / slave"). Wi
 After phase 41, the operator: Run `scripts/verify-linux-container.sh --narrow <Docker default profile>` unchanged; it must pass. Then push phases 40 and 41.
 Found 2026-11-30: `wyrit setup` crashed installing skills because uv installed Wyrit on Python 3.11 and `joinpath` there takes one part. Worked around by reinstalling on 3.13. Phase 42 fixes it.
 After phase 42, the operator: Build the container image with `PYTHON_VERSION=3.11` and run the suite in it; then push and open a pull request; then `wyrit update`.
+Decided 2026-11-30: Wyrit stays one tool inside each app and uses that app's own servers, read in place; no copy, no move, no switching tools off in the app. The app still shows those tools directly too, which the operator accepts (small calls direct, big jobs through Wyrit). Recorded 2026-11-30: Claude Code sends clientInfo `claude-code`, Codex `codex-mcp-client`; setup writes `--tools-from <app>` so the app never has to be guessed (phase 43).
+After phase 43, the operator: Rerun `wyrit setup`, restart the apps, run a two-tool job in Claude Code through Wyrit using a server Claude Code already has, and confirm it in the console's Runs page.
