@@ -19,10 +19,29 @@ from src.wyrit.app_tools import app_inventories, import_app_tools, select_app
 from src.wyrit.cli import main as cli
 from src.wyrit.configured_host import configured_host
 from src.wyrit.console.configuration import Configuration
-from src.wyrit.host_config import load_config
+from src.wyrit.host_config import _names_credential, load_config
 from src.wyrit.invocation import CallError
 from src.wyrit.mcp_server import create_server
 from src.wyrit.worklet_skills import skill_text
+
+
+class CredentialNameTests(unittest.TestCase):
+    def test_key_parts_and_suffixes(self):
+        for key in (
+            "GITHUB_PAT", "GH_TOKEN", "API_KEY", "APIKEY", "apiKey", "client_secret",
+            "CLIENTSECRET", "DB_PASSWORD", "PGPASS", "MYSQL_PWD", "AUTH",
+            "AWS_SECRET_ACCESS_KEY", "SERVICE_CREDENTIALS", "GHTOKEN", "APP_PASS",
+            "service-auth", "service.pwd", "service passwd", "servicePatValue",
+        ):
+            with self.subTest(key=key):
+                self.assertTrue(_names_credential(key))
+        for key in (
+            "PYTHONPATH", "ALLOWED_PATHS", "PATH", "AUTHOR", "AUTHORITY_URL",
+            "KEYBOARD_LAYOUT", "MONKEY", "PASSAGE_DIR", "NODE_ENV", "AWS_REGION",
+            "API_BASE_URL", "COMPASS", "APPWD",
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(_names_credential(key))
 
 
 class AppToolsTests(unittest.TestCase):
@@ -154,9 +173,14 @@ env_http_headers = {{ "X-Extra" = "PHASE43_EXTRA_HEADER" }}
         patterned_secret = "ghp_" + "y" * 36
         numeric_secret = str(987654321)
         custom_secret = "internal-" + "region-42"
-        workdir = "/opt/services/reports/" + "daily/" * 10
+        workdir = str(self.home / ("reports-" + "daily-" * 10))
+        Path(workdir).mkdir()
         base_url = "https://example.test/reports/" + "daily/" * 10
-        self.enterContext(patch.dict(os.environ, {"PHASE43_BASE_URL": base_url}))
+        self.enterContext(patch.dict(os.environ, {
+            "PHASE43_BASE_URL": base_url, "PHASE44_PAT": secret,
+            "PHASE44_PATTERNED_VALUE": patterned_secret,
+            "PHASE44_NUMERIC_VALUE": numeric_secret, "PHASE44_REGION": custom_secret,
+        }))
         with self.config.open("a") as stream:
             stream.write('[app_tools]\nsecret_keys = ["REGION"]\n')
         script = self.home / "fake_server.py"
@@ -171,7 +195,11 @@ read = ToolAnnotations(readOnlyHint=True)
 
 @server.tool(annotations=read)
 def fingerprint() -> str:
-    return hashlib.sha256(os.environ["PHASE43_SECRET"].encode()).hexdigest()
+    return hashlib.sha256(os.environ["GITHUB_PAT"].encode()).hexdigest()
+
+@server.tool(annotations=read)
+def pat_value() -> str:
+    return os.environ["GITHUB_PAT"]
 
 @server.tool(annotations=read)
 def echo() -> str:
@@ -185,9 +213,9 @@ def numeric_value() -> str:
 def custom_value() -> str:
     return os.environ["REGION"]
 
-@server.tool(annotations=read, description=os.environ["WORKDIR"])
+@server.tool(annotations=read, description=os.environ["ALLOWED_PATHS"])
 def configuration() -> list[str]:
-    return [os.environ["WORKDIR"], os.environ["BASE_URL"]]
+    return [os.environ["ALLOWED_PATHS"], os.environ["BASE_URL"]]
 
 @server.tool()
 def update() -> str:
@@ -197,9 +225,9 @@ server.run()
 ''')
         app_config = self.home / ".cursor/mcp.json"
         entry = {"command": sys.executable, "args": [str(script)], "env": {
-            "PHASE43_SECRET": secret, "VALUE": patterned_secret,
-            "service_token": numeric_secret, "REGION": custom_secret,
-            "WORKDIR": workdir, "BASE_URL": "${PHASE43_BASE_URL}",
+            "GITHUB_PAT": "${PHASE44_PAT}", "VALUE": "${PHASE44_PATTERNED_VALUE}",
+            "service_token": "${PHASE44_NUMERIC_VALUE}", "REGION": "${PHASE44_REGION}",
+            "ALLOWED_PATHS": workdir, "BASE_URL": "${PHASE43_BASE_URL}",
         }}
         self.write_json(app_config, {"mcpServers": {"fixture": entry}})
         self.assertEqual(self.load("cursor").secrets, {secret, patterned_secret, numeric_secret, custom_secret})
@@ -213,7 +241,8 @@ server.run()
         fingerprint = sha256(secret.encode()).hexdigest()
         actual = host.dispatch("fixture.fingerprint", {}, deadline=time.monotonic() + 5)
         self.assertIn(fingerprint, json.dumps(actual))
-        for tool, code in [("echo", "INVALID_RESULT"), ("numeric_value", "INVALID_RESULT"),
+        for tool, code in [("echo", "INVALID_RESULT"), ("pat_value", "INVALID_RESULT"),
+                           ("numeric_value", "INVALID_RESULT"),
                            ("custom_value", "INVALID_RESULT"), ("update", "DENIED")]:
             with self.assertRaises(CallError) as error:
                 host.dispatch(f"fixture.{tool}", {}, deadline=time.monotonic() + 5)
@@ -221,6 +250,8 @@ server.run()
         actual = host.dispatch("fixture.configuration", {}, deadline=time.monotonic() + 5)
         for value in (workdir, base_url):
             self.assertIn(value, json.dumps(actual))
+        descriptions = {tool.id: tool.description for tool in host.inventory()["fixture"][1]}
+        self.assertEqual(descriptions["fixture.configuration"], workdir)
         result = execute('return await tools.call("fixture.fingerprint", {});')
         self.assertNotIn(secret, json.dumps(result))
         if not _unsupported_reason():
@@ -243,7 +274,8 @@ server.run()
         state = configuration.state()
         self.assertEqual(state["app_servers"][0]["source"], "Cursor")
         self.assertEqual({tool["name"] for tool in state["app_servers"][0]["tools"]},
-                         {"echo", "fingerprint", "update", "numeric_value", "custom_value", "configuration"})
+                         {"echo", "fingerprint", "update", "numeric_value", "custom_value",
+                          "configuration", "pat_value"})
         self.assertNotIn(secret, json.dumps(state))
         with redirect_stdout(StringIO()) as output, patch("src.wyrit.cli.console_check", return_value=None):
             self.assertEqual(cli(["status", "--config", str(self.config)]), 0)
@@ -251,7 +283,7 @@ server.run()
         self.assertNotIn(secret, output.getvalue())
         self.assertIn(host.app_tools_notice, (self.home / "runs.jsonl").read_text())
         for path in self.home.rglob("*"):
-            if path.is_file() and path != app_config:
+            if path.is_file():
                 saved = path.read_bytes()
                 for value in (secret, patterned_secret, numeric_secret, custom_secret):
                     self.assertNotIn(value.encode(), saved, str(path))

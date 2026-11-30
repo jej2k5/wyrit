@@ -17,11 +17,25 @@ from .mcp_adapter import _TOOL_NAME
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_CREDENTIAL_KEY = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PAT", re.IGNORECASE)
+_ENV_KEY_PARTS = re.compile(r"[_ .-]+|(?<=[a-z])(?=[A-Z])")
+_CREDENTIAL_PARTS = {
+    "TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "PASS", "AUTH",
+    "CREDENTIAL", "CREDENTIALS", "PAT", "PWD", "PGPASS",
+}
+_CREDENTIAL_SUFFIXES = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "CREDENTIALS")
+
+
+def _names_credential(key: str) -> bool:
+    for part in _ENV_KEY_PARTS.split(key):
+        part = part.upper()
+        # MONKEY is a plain word that happens to end in KEY.
+        if part in _CREDENTIAL_PARTS or (part != "MONKEY" and part.endswith(_CREDENTIAL_SUFFIXES)):
+            return True
+    return False
 
 
 def _is_secret_env(key, value, secret_keys):
-    return key in secret_keys or bool(_CREDENTIAL_KEY.search(key)) or contains_credential(value)
+    return key in secret_keys or _names_credential(key) or contains_credential(value)
 
 
 CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials", "app_tools"}

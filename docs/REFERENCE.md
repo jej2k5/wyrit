@@ -35,7 +35,11 @@ Wyrit reads app settings at startup and checks for changes when handling MCP mes
 
 A server in `wyrit.toml` wins when names match. Writes are denied for imported servers. Set `enabled = false` in `[app_tools]` to turn off imports, or list server names in `exclude` to leave them out. After the app connects, `wyrit status` and `wyrit doctor` show the latest import report for each app.
 
-Wyrit treats all imported HTTP header values as secrets. For stdio servers, Wyrit protects values that match a credential pattern or whose keys contain `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL` or `PAT`, ignoring case. Add exact environment variable names to `[app_tools].secret_keys` to protect additional values.
+Wyrit treats all imported HTTP header values as secrets, including values from Codex's `bearer_token_env_var` and `env_http_headers`. For imported stdio servers, Wyrit protects values that match a credential pattern under any key. Add exact environment variable names to `[app_tools].secret_keys` to protect additional values.
+
+Wyrit splits environment keys at underscores, hyphens, dots, spaces, and transitions from lowercase to uppercase. It compares the resulting parts without regard to case. A part matches if it equals `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `PASS`, `AUTH`, `CREDENTIAL`, `CREDENTIALS`, `PAT`, `PWD`, or `PGPASS`. A part also matches if it ends in `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `CREDENTIAL`, or `CREDENTIALS`. The part `MONKEY` is exempt from the suffix rule.
+
+The name rule protects values under `GITHUB_PAT`, `apiKey`, `APIKEY`, `CLIENTSECRET`, and `PGPASS`. It treats `PYTHONPATH`, `ALLOWED_PATHS`, `AUTHOR`, `KEYBOARD_LAYOUT`, and `MONKEY` as plain configuration names.
 
 `NAME`, `TOOL`, and `HEADER` stand for names that you choose or tool names advertised by the server. Use transport and store options only with their corresponding types. Relative ledger, worklet, and credential file paths are based on the TOML file. The default ledger is `$XDG_STATE_HOME/wyrit/runs.jsonl` or `~/.local/state/wyrit/runs.jsonl`. Deadline and timeout values are seconds. Output limits are bytes.
 
