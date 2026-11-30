@@ -724,7 +724,6 @@
           "README.md",
           "docs/LINUX.md",
           "docs/QUICKSTART.md",
-          "docs/SECURITY_MODEL.md",
           "docs/RELEASING.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],

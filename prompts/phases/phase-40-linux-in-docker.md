@@ -20,7 +20,8 @@ Make that result repeatable and documented. Keep the security model as it is.
   - **Not verified:** a plain Linux host, such as Ubuntu 24.04 with its AppArmor limits on unprivileged user namespaces, and Kubernetes. Say what to run on each, and what a pass and a fail look like.
   - **Enabling:** `WYRIT_ENABLE_LINUX_SANDBOX=1` stays required, and the doc says when to set it.
   - **The settings to run with:** the exact `docker run` settings, with the narrow profile as the recommendation and `seccomp=unconfined` named only as a diagnostic.
-  - Point the README, `docs/QUICKSTART.md`'s Linux note and `docs/SECURITY_MODEL.md` to it. Leave the phase 19 handoff as history.
+  - Point the README and `docs/QUICKSTART.md`'s Linux note to it. Leave the phase 19 handoff as history.
+  - `docs/SECURITY_MODEL.md` is a pinned document, so don't edit it. The operator has already added a link from it to `docs/LINUX.md`, so `LINUX.md` must exist for the link test to pass.
 - **Receipts note:** in `docs/RELEASING.md`, add how to fetch buildctl's receipts from GitHub: `git fetch origin refs/buildctl/evidence:refs/heads/buildctl/evidence`, then `buildctl evidence verify <commit>`.
 
 Every message is plain words.
