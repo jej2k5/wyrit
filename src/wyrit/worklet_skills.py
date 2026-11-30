@@ -6,4 +6,4 @@ SKILLS = ("record-a-worklet", "make-a-worklet")
 
 
 def skill_text(name):
-    return files(__package__).joinpath("skills", name, "SKILL.md").read_text(encoding="utf-8")
+    return files(__package__).joinpath("skills").joinpath(name).joinpath("SKILL.md").read_text(encoding="utf-8")
