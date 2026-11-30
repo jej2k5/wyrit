@@ -192,8 +192,10 @@ async function run() {
           target.value = step.type.text;
         } else {
           assert(!findText(document, step.expect), "Expected text was already visible");
-          const target = findText(document, step.click, true);
-          assert(target, "Click target was not visible");
+          // Like buildctl's recorder: "css:<selector>" clicks the first match, anything else is exact visible text.
+          const target = step.click.startsWith("css:") ? document.querySelector(step.click.slice(4)) :
+            findText(document, step.click, true);
+          assert(target && [...document.descendants(true)].includes(target), "Click target was not visible");
           await target.click();
         }
         assert(findText(document, step.expect), "Expected visible text: " + step.expect);

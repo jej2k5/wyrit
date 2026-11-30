@@ -15,7 +15,7 @@
     },
     {
       "name": "Inspect the failure code",
-      "click": "fetch-archive",
+      "click": "css:.run-row",
       "expect": "TOOL_ERROR",
       "hold": 2
     },
