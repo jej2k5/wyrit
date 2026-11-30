@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from importlib.metadata import distribution
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -15,6 +16,56 @@ from .cli_clients import OperatorError, replace_text
 
 
 DEFAULT_SOURCE = "git+https://github.com/jej2k5/wyrit"
+
+
+def _tool_cache_dir(tool, *arguments):
+    executable = shutil.which(tool)
+    if executable is None:
+        return None
+    try:
+        result = subprocess.run(
+            [executable, *arguments], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    path = Path(result.stdout.strip())
+    if result.returncode == 0 and path.is_absolute():
+        return path
+    return None
+
+
+def executable_cache(executable):
+    home = Path.home()
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        npm_default = local / "npm-cache"
+        uv_default = local / "uv" / "cache"
+    else:
+        npm_default = home / ".npm"
+        uv_default = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "uv"
+
+    launcher = Path(executable).absolute()
+    launcher_in_real_directory = launcher.parent.resolve() / launcher.name
+    resolved = launcher.resolve()
+
+    def inside(cache):
+        real_cache = cache.resolve()
+        return (launcher.is_relative_to(cache.absolute())
+                or launcher_in_real_directory.is_relative_to(real_cache)
+                or resolved.is_relative_to(real_cache))
+
+    npm_cache = _tool_cache_dir("npm", "config", "get", "cache") or npm_default
+    if inside(npm_cache / "_npx"):
+        return "npm npx cache"
+    uv_override = os.environ.get("UV_CACHE_DIR")
+    if uv_override:
+        uv_cache = Path(uv_override).expanduser()
+    else:
+        uv_cache = _tool_cache_dir("uv", "cache", "dir") or uv_default
+    if inside(uv_cache):
+        return "uv cache"
+    return None
 
 
 @dataclass(frozen=True)

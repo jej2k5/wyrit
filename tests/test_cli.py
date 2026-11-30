@@ -27,7 +27,7 @@ class CommandTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "HOME": directory, "USERPROFILE": directory, "XDG_CONFIG_HOME": str(self.config.parents[1]),
             "PATH": str(self.bin), "CLI_TEST_CALLS": str(self.calls),
-            "CLAUDE_CONFIG_DIR": directory,
+            "CLAUDE_CONFIG_DIR": directory, "UV_CACHE_DIR": "", "XDG_CACHE_HOME": "",
         }))
         self.info = Installation("0.1.0", "uv tool", "git+https://example.org/wyrit@old", "abcdef")
         self.enterContext(patch("src.wyrit.cli.installation", return_value=self.info))
@@ -46,6 +46,8 @@ from pathlib import Path
 
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
+if name == "uv" and args == ["cache", "dir"]:
+    sys.exit(1)
 with open(os.environ["CLI_TEST_CALLS"], "a") as stream:
     stream.write(json.dumps([name, *args]) + "\\n")
 if name == "node":
@@ -79,6 +81,55 @@ if name == "claude":
     def snapshot(self):
         return {path.relative_to(self.home): path.read_bytes()
                 for path in self.home.rglob("*") if path.is_file()}
+
+    def test_setup_previews_the_installed_uv_tool_link(self):
+        tool = self.home / ".local/share/uv/tools/wyrit"
+        executable = tool / "bin/wyrit"
+        executable.parent.mkdir(parents=True)
+        (self.bin / "wyrit").rename(executable)
+        (tool / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+        link = self.home / ".local/bin/wyrit"
+        link.parent.mkdir()
+        try:
+            link.symlink_to(executable)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest(f"Cannot create the installed wyrit symlink: {error}")
+        with patch.object(sys, "argv", [str(link)]):
+            code, plan = self.invoke("setup", "--print")
+        self.assertEqual(code, 0, plan)
+        for name in ("Claude Code", "Claude Desktop", "Cursor"):
+            self.assertIn(name, plan)
+        self.assertEqual(plan.count(str(link)), 3)
+        self.assertNotIn(str(executable), plan)
+
+    def test_setup_refuses_cached_launchers(self):
+        npm_cache = self.home / "custom npm cache"
+        npm = self.bin / "npm"
+        npm.write_text(
+            f"#!{sys.executable}\nimport sys\n"
+            "assert sys.argv[1:] == ['config', 'get', 'cache']\n"
+            f"print({str(npm_cache)!r})\n",
+            encoding="utf-8",
+        )
+        npm.chmod(0o700)
+        uv_cache = self.home / "custom uv cache"
+        with patch.dict(os.environ, {"UV_CACHE_DIR": str(uv_cache)}):
+            for cache, location in [
+                ("npm npx cache", npm_cache / "_npx" / "install/node_modules/.bin"),
+                ("uv cache", uv_cache / "archive-v0/install/bin"),
+            ]:
+                with self.subTest(cache=cache):
+                    executable = location / "wyrit"
+                    location.mkdir(parents=True)
+                    executable.touch()
+                    with patch.object(sys, "argv", [str(executable)]):
+                        code, output = self.invoke("setup", "--print")
+                    self.assertEqual(code, 1)
+                    self.assertEqual(
+                        output,
+                        f"Wyrit is running from the {cache}. Run uv tool install "
+                        "git+https://github.com/jej2k5/wyrit, then run wyrit setup.\n",
+                    )
 
     def test_setup_preview_consent_backup_and_repeat(self):
         before = self.snapshot()

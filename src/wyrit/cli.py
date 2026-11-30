@@ -13,7 +13,9 @@ import sys
 from uuid import uuid4
 
 from .cli_clients import OperatorError, clients
-from .cli_install import DEFAULT_SOURCE, installation, record_source, recorded_source, source_path, update, uv_tool
+from .cli_install import (
+    DEFAULT_SOURCE, executable_cache, installation, record_source, recorded_source, source_path, update, uv_tool,
+)
 
 
 def default_config():
@@ -179,8 +181,9 @@ def setup(args):
         executable = str(launcher.absolute()) if launcher.name.lower() in names and launcher.is_file() else shutil.which("wyrit")
         if not executable:
             raise OperatorError("The installed wyrit command is missing from PATH. Install Wyrit and run setup again.")
-        if any((parent / "CACHEDIR.TAG").is_file() for parent in Path(executable).resolve().parents):
-            raise OperatorError("Wyrit is running from a cache. Use uv tool install and run the installed wyrit command.")
+        cache = executable_cache(executable)
+        if cache:
+            raise OperatorError(f"Wyrit is running from the {cache}. Run uv tool install {DEFAULT_SOURCE}, then run wyrit setup.")
         entry = {"command": os.path.abspath(executable), "args": ["mcp", "--config", str(config)]}
     if args.print_only:
         for client in detected:

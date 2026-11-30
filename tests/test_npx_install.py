@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -44,6 +45,7 @@ class ShimTests(unittest.TestCase):
             "PATH": str(self.path),
             "CALL_LOG": str(self.log),
             "TOOL_BIN": str(self.tools),
+            "UV_TOOL_ROOT": str(self.home / ".local/share/uv/tools/wyrit"),
         }
         (self.path / "node").symlink_to(NODE)
         (self.path / "sh").symlink_to("/bin/sh")
@@ -51,7 +53,25 @@ class ShimTests(unittest.TestCase):
 if (args[0] === 'ls-remote') process.exitCode = Number(process.env.TAG_STATUS || '2');
 """)
         self.fake("uv", """
-if (args[1] === 'dir') console.log(process.env.TOOL_BIN);
+const path = require('node:path');
+if (args[0] === 'tool' && args[1] === 'dir') console.log(process.env.TOOL_BIN);
+if (args[0] === 'cache' && args[1] === 'dir') console.log(path.join(process.env.HOME, '.cache/uv'));
+if (args[0] === 'tool' && args[1] === 'install') {
+    const root = process.env.UV_TOOL_ROOT;
+    const bin = path.join(root, 'bin');
+    const executable = path.join(bin, 'wyrit');
+    const launcher = path.join(process.env.TOOL_BIN, 'wyrit');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(root, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\\n');
+    fs.copyFileSync(process.env.WYRIT_TEST_LAUNCHER || launcher, executable);
+    fs.unlinkSync(launcher);
+    try {
+        fs.symlinkSync(executable, launcher);
+    } catch (error) {
+        if (!['EACCES', 'EPERM', 'ENOSYS', 'ENOTSUP'].includes(error.code)) throw error;
+        fs.copyFileSync(executable, launcher);
+    }
+}
 """)
         self.fake("wyrit", "", self.tools)
         self.fake("wyrit", "process.exitCode = 99;")
@@ -124,12 +144,35 @@ console.log('/bin/cp "$HOME/uv-source" "$HOME/.local/bin/uv"');
         self.assertFalse((self.home / ".local").exists())
 
     def test_explicit_ref_and_setup_arguments(self):
+        launcher = self.home / "preview-launcher"
+        launcher.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from src.wyrit.cli import main\n"
+            "with open(os.environ['CALL_LOG'], 'a') as stream:\n"
+            "    stream.write(json.dumps(['wyrit', *sys.argv[1:]]) + '\\n')\n"
+            "raise SystemExit(main())\n",
+            encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+        self.env["WYRIT_TEST_LAUNCHER"] = str(launcher)
+        test_link = self.home / "symlink-probe"
+        try:
+            test_link.symlink_to(launcher)
+        except (NotImplementedError, OSError) as error:
+            self.skipTest(f"Cannot create the installed wyrit symlink: {error}")
         setup = ["--yes", "--print", "--no-open", "--config", str(self.home / "custom config.toml")]
         result = self.run_shim("--ref", "feature/install", *setup)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call for call in self.calls() if call[0] == "git"], [["git", "--version"]])
         self.assert_installed_ref("feature/install")
-        self.assertEqual(self.calls()[-1], ["wyrit", "setup", *setup])
+        self.assertIn(["wyrit", "setup", *setup], self.calls())
+        self.assertTrue((Path(self.env["UV_TOOL_ROOT"]) / "CACHEDIR.TAG").is_file())
+        installed = self.tools / "wyrit"
+        self.assertTrue(installed.is_symlink())
+        self.assertIn("Cursor", result.stdout)
+        self.assertIn(f'"command": {json.dumps(str(installed))}', result.stdout)
         self.assertIn(str(self.tools), result.stdout)
         self.assertIn("uv tool update-shell", result.stdout)
         self.assertEqual(self.client.read_text(), '{"mcpServers": {}}\n')
