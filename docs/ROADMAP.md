@@ -72,6 +72,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    The demo runs where the recorder films it, every tour step works, and recordings and drafts read like a product, not raw data.
 38. Codex as an MCP client
    `wyrit setup`, status, doctor, update and uninstall handle Codex like Claude Code: registration through `codex mcp` and the worklet skills in Codex's skills folder.
+39. Codex edge cases
+   Uninstall never gets stuck on a missing client program, and setup and status agree about Codex's skills.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -92,7 +94,7 @@ The installable milestone is phase 31.
 The worklets milestone is phase 33.
 The recorded milestone is phase 34.
 The documented milestone is phase 37.
-The codex milestone is phase 38.
+The codex milestone is phase 39.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -113,3 +115,5 @@ Found 2026-11-30: filming phase 36's demo failed (it needed a home folder), one 
 After phase 37, the operator: Run `wyrit demo` and look at every page; film the three scenarios with buildctl's recorder and add the GIFs to `docs/media/`; read the README, Quickstart and Console guide start to finish as a new user; then merge and push main.
 Decided 2026-11-30: Codex joins Claude Code, Claude Desktop and Cursor as a client setup registers (phase 38). ChatGPT stays out: it only connects to remote HTTPS MCP servers, and Wyrit serves stdio only.
 After phase 38, the operator: Push the phase branch and open a pull request. On this Mac, run `wyrit setup --print` from the branch and check the Codex line, then register for real and confirm Codex lists Wyrit's tools; merge the pull request.
+Done 2026-11-30: phase 38 merged through pull request #3. Decided 2026-11-30: fix its two review findings marked fix (phase 39).
+After phase 39, the operator: Push the phase branch and open a pull request; run `wyrit setup` for real, register Codex and confirm it lists Wyrit's tools; merge the pull request.

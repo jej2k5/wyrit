@@ -116,7 +116,7 @@
     "worklets": 33,
     "recorded": 34,
     "documented": 37,
-    "codex": 38
+    "codex": 39
   },
   "checkpoints": {
     "before_phases": [
@@ -692,6 +692,19 @@
           "README.md",
           "docs/QUICKSTART.md",
           "docs/REFERENCE.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 39,
+      "name": "Codex edge cases",
+      "prompt": "prompts/phases/phase-39-codex-edges.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
