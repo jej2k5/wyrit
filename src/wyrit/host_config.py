@@ -10,17 +10,24 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
+from .capture import contains_credential
 from .credentials import DESKTOP_TYPES, REMOTE_TYPES, SERVER_TYPES, Credentials, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CREDENTIAL_KEY = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|PAT", re.IGNORECASE)
 
 
-CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials"}
+def _is_secret_env(key, value, secret_keys):
+    return key in secret_keys or bool(_CREDENTIAL_KEY.search(key)) or contains_credential(value)
+
+
+CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials", "app_tools"}
 SERVER_KEYS = {"namespace", "transport", "expose", "exclude", "limits", "deny_writes", "capabilities", "enabled"}
 TRANSPORT_KEYS = {"stdio": {"command", "args"}, "http": {"url", "headers"}}
+APP_TOOLS_KEYS = {"enabled", "exclude", "secret_keys"}
 POLICY_KEYS = {"classification", "deny_writes"}
 CREDENTIAL_KEYS = {"default", "stores"}
 STORE_KEYS = {"type", "cache_seconds"}
@@ -56,6 +63,9 @@ class ServerConfig:
     enabled: bool = True
     exclude: tuple[str, ...] = ()
 
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    source: str | None = None
+
     @property
     def selected_tools(self):
         if self.expose is None:
@@ -71,6 +81,12 @@ class HostConfig:
     ledger_path: Path | None = None
     worklets_path: Path | None = None
     credentials: Credentials = field(default_factory=Credentials)
+
+    app_tools_enabled: bool = True
+    app_tools_exclude: tuple[str, ...] = ()
+    app_tools_report: tuple[str, ...] = ()
+    app_tools_notice: str | None = None
+    app_tools_secret_keys: tuple[str, ...] = ()
 
     def budgets(self):
         return RunBudgets(dict(self.limits), {s.namespace: dict(s.limits) for s in self.servers})
@@ -395,7 +411,21 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
             raise ConfigError(f"servers.{name!r}.namespace: duplicate namespace")
         namespaces.add(server.namespace)
         servers.append(server)
-    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, worklets_path, credentials)
+    app_tools = data.get("app_tools", {})
+    _keys(app_tools, APP_TOOLS_KEYS, "app_tools")
+    enabled = app_tools.get("enabled", True)
+    exclude = app_tools.get("exclude", [])
+    secret_keys = app_tools.get("secret_keys", [])
+    if type(enabled) is not bool:
+        raise ConfigError("app_tools.enabled must be a boolean.")
+    if not isinstance(exclude, list) or any(not isinstance(name, str) or not name for name in exclude):
+        raise ConfigError("app_tools.exclude must be a list of server names.")
+    if not isinstance(secret_keys, list) or any(
+        not isinstance(key, str) or not _ENV_NAME.fullmatch(key) for key in secret_keys
+    ):
+        raise ConfigError("app_tools.secret_keys must be a list of environment variable names.")
+    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, worklets_path,
+                      credentials, enabled, tuple(exclude), app_tools_secret_keys=tuple(secret_keys))
 
 
 def validate_config(config):
@@ -454,6 +484,13 @@ def validate_config(config):
                     raise ConfigError("config.servers: invalid resolved HTTP header")
         else:
             raise ConfigError("config.servers: invalid resolved transport")
+        if server.env and (server.transport != "stdio" or not server.source
+                           or any(not isinstance(key, str) or not _ENV_NAME.fullmatch(key)
+                                  or not isinstance(value, str) or "\0" in value
+                                  or (value and _is_secret_env(key, value, config.app_tools_secret_keys)
+                                      and value not in config.secrets)
+                                  for key, value in server.env)):
+            raise ConfigError("Invalid app server environment.")
         _server(server.name, table, {}, set(), config.credentials)
         if server.transport == "http":
             _require_https_for_headers(server.url, server.headers, f"servers.{server.name!r}")

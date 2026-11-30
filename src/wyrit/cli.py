@@ -12,6 +12,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
+from .app_tools import APPS, app_inventories
 from .cli_clients import CodexClient, OperatorError, clients
 from .host_config import ConfigError
 from .cli_install import (
@@ -129,6 +130,8 @@ def status(args, *, doctor=False):
             if healthy_count < enabled:
                 message += " Check server connections in the console."
             checks.append((healthy_count >= enabled, message))
+        for inventory in app_inventories(args.config, config):
+            checks.extend((True, line) for line in inventory["report"])
         checks.append(credential_check(config.credentials, probe=doctor))
     elif not doctor:
         checks.append((False, "Server health and the credential store are unknown until the config loads."))
@@ -141,8 +144,8 @@ def status(args, *, doctor=False):
         for path in client.skill_paths():
             if path.is_file():
                 checks.append((True, f"Installed skill at {path}."))
-            elif isinstance(client, CodexClient):
-                checks.append((False, f"Codex skill {path.parent.name} is missing. Run wyrit setup to install it."))
+            else:
+                checks.append((False, f"{client.name} skill {path.parent.name} is missing. Run wyrit setup to install it."))
         if isinstance(client, CodexClient) and not client.command:
             checks.append((False, "Wyrit registration is missing from Codex. "
                            "Put codex on PATH, then run wyrit setup."))
@@ -203,7 +206,7 @@ def setup(args):
     if args.print_only:
         for client in detected:
             print(f"{client.name} ({client.path})")
-            print(client.plan(entry))
+            print(client.plan(client.registration_entry(entry)))
             for path in client.skill_paths():
                 print(path)
         return 0
@@ -229,14 +232,15 @@ def setup(args):
     failed = False
     for client in detected:
         try:
+            app_entry = client.registration_entry(entry)
             if isinstance(client, CodexClient) and not client.command:
                 client.change_skills("install", yes=args.yes)
                 if all(path.is_file() for path in client.skill_paths()):
                     print("Codex skills are installed.")
                 print("Wyrit can't register with Codex until codex is on PATH.")
-                print(f"Then run {client.plan(entry)}")
+                print(f"Then run {client.plan(app_entry)}")
                 continue
-            client.change(entry, yes=args.yes)
+            client.change(app_entry, yes=args.yes)
             client.change_skills("install", yes=args.yes)
         except OperatorError as error:
             print(error, file=sys.stderr)
@@ -327,6 +331,8 @@ def build_parser():
             command.add_argument("--yes", action="store_true")
         if name == "setup":
             command.add_argument("--print", dest="print_only", action="store_true")
+        if name == "mcp":
+            command.add_argument("--tools-from", choices=APPS)
         if name == "update":
             command.add_argument("--ref")
         if name == "uninstall":
@@ -356,7 +362,10 @@ def main(argv=None):
         if args.command == "mcp":
             from .mcp_server import main as mcp_main
 
-            return mcp_main(["--config", str(args.config)])
+            options = ["--config", str(args.config)]
+            if args.tools_from:
+                options.extend(["--tools-from", args.tools_from])
+            return mcp_main(options)
         if args.command in {"status", "doctor"}:
             return status(args, doctor=args.command == "doctor")
         if args.command == "update":

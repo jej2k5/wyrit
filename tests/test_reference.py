@@ -52,9 +52,10 @@ def config_rows():
             **defaults(config.HostConfig, names=config.CONFIG_KEYS), "servers": {},
             "ledger_path": "Wyrit state directory / runs.jsonl",
             "worklets_path": "Worklets disabled",
-            "credentials": "{}",
+            "credentials": "{}", "app_tools": "{}",
             config.LEGACY_WORKLETS_KEY: "Unset. Deprecated alias for worklets_path",
         }),
+        ("app_tools.", config.APP_TOOLS_KEYS, {"enabled": True, "exclude": [], "secret_keys": []}),
         ("servers.NAME.", config.SERVER_KEYS | set().union(*config.TRANSPORT_KEYS.values()), {
             **defaults(config.ServerConfig), "expose": required, "command": "Required for stdio",
             "url": "Required for HTTP", "headers": {},

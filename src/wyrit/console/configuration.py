@@ -11,6 +11,7 @@ from threading import Lock
 
 from ..capture import contains_credential
 from ..credentials import CloudCredentialError
+from ..app_tools import app_inventories
 from ..host_config import ConfigError, _ENV_NAME, load_config, validate_config
 from ..mcp_adapter import _contains_secret
 from .credential_page import CredentialPage
@@ -132,6 +133,11 @@ class Configuration:
             })
         return {
             "servers": servers,
+            "app_servers": [
+                server for inventory in app_inventories(self.path, config) for server in inventory["servers"]
+                if server["name"] not in config.app_tools_exclude
+                and all(item.name != server["name"] for item in config.servers)
+            ],
             "limits": config.budgets().report(),
             "overrides": config.limits,
             "revision": sha256(content).hexdigest(),

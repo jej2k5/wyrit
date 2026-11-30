@@ -84,10 +84,11 @@ if name == "claude":
         return {path.relative_to(self.home): path.read_bytes()
                 for path in self.home.rglob("*") if path.is_file()}
 
-    def fake_codex(self):
-        for path in [self.cursor, self.desktop, self.claude]:
-            path.unlink()
-        (self.bin / "claude").unlink()
+    def fake_codex(self, *, standalone=True):
+        if standalone:
+            for path in [self.cursor, self.desktop, self.claude]:
+                path.unlink()
+            (self.bin / "claude").unlink()
         executable = self.bin / "codex"
         executable.write_text(f"#!{sys.executable}\n" + """\
 import json, os, sys
@@ -105,7 +106,6 @@ if args == ["mcp", "get", "wyrit", "--json"]:
 elif args == ["mcp", "list", "--json"]:
     print(json.dumps(list(servers.values())))
 elif args[:4] == ["mcp", "add", "wyrit", "--"]:
-    assert "wyrit" not in servers
     servers["wyrit"] = {"name": "wyrit", "transport": {
         "type": "stdio", "command": args[4], "args": args[5:]}}
     state.write_text(json.dumps(servers))
@@ -143,7 +143,7 @@ else:
         with patch("src.wyrit.cli_clients.temporary_launcher", return_value=False):
             code, output = self.invoke("setup", "--print")
             self.assertEqual(code, 0, output)
-            self.assertIn(f'codex mcp add wyrit -- {self.bin / "wyrit"} mcp --config \'{self.config}\'\n', output)
+            self.assertIn(f'codex mcp add wyrit -- {self.bin / "wyrit"} mcp --config \'{self.config}\' --tools-from codex\n', output)
             self.assertIn(str(skills / "record-a-worklet/SKILL.md"), output)
             self.assertFalse(self.config.exists())
             self.assertEqual(self.records(), [])
@@ -161,9 +161,10 @@ else:
         self.assertEqual(list(state.parent.glob("config.toml*")), [codex_config])
         self.assertTrue((skills / "record-a-worklet/SKILL.md").is_file())
         self.assertTrue((skills / "make-a-worklet/SKILL.md").is_file())
+        self.assertTrue((skills / "use-wyrit/SKILL.md").is_file())
         adds = [call for call in self.records() if call[:3] == ["codex", "mcp", "add"]]
         self.assertEqual(adds, [["codex", "mcp", "add", "wyrit", "--", str(self.bin / "wyrit"),
-                                 "mcp", "--config", str(self.config)]])
+                                 "mcp", "--config", str(self.config), "--tools-from", "codex"]])
 
     def test_codex_conflict_and_list_fallback(self):
         _, state = self.fake_codex()
@@ -202,6 +203,7 @@ else:
             code, output = self.invoke("update")
         self.assertEqual(code, 0, output)
         self.assertEqual(own.read_text(), "Refreshed skill")
+        self.assertEqual((skills / "use-wyrit/SKILL.md").read_text(), "Refreshed skill")
         with patch("src.wyrit.cli.console_check", return_value=None):
             self.assertIn("Wyrit is registered with Codex.", self.invoke("status")[1])
         with patch("builtins.input", side_effect=["n", "n"]):
@@ -213,6 +215,7 @@ else:
         self.assertIn(["codex", "mcp", "remove", "wyrit"], self.records())
         self.assertEqual(json.loads(state.read_text()), {"other": {"name": "other"}})
         self.assertFalse(own.parent.exists())
+        self.assertFalse((skills / "use-wyrit").exists())
         self.assertEqual(custom.read_text(), "Custom skill")
         self.assertFalse(state.with_name("config.toml").exists())
 
@@ -267,7 +270,7 @@ else:
         executable.unlink()
         before = {path: path.read_bytes() for path in (codex_config, self.claude)}
         skills = [path for client in clients() for path in client.skill_paths()]
-        self.assertEqual(len(skills), 4)
+        self.assertEqual(len(skills), 6)
         self.assertTrue(all(path.is_file() for path in skills))
         with patch("builtins.input", side_effect=["y", "y"]) as prompt:
             code, output = self.invoke("uninstall")
@@ -350,7 +353,8 @@ else:
             data = json.loads(path.read_text())
             entry = data["mcpServers"].pop("wyrit")
             self.assertEqual(entry["command"], str(self.bin / "wyrit"))
-            self.assertEqual(entry["args"], ["mcp", "--config", str(self.config)])
+            app = "claude-code" if path == self.claude else "claude-desktop"
+            self.assertEqual(entry["args"], ["mcp", "--config", str(self.config), "--tools-from", app])
             self.assertEqual(data, self.other)
             backups = list(path.parent.glob(path.name + ".bak.*"))
             self.assertEqual(len(backups), 1)
@@ -367,6 +371,43 @@ else:
         self.assertEqual(before, after)
         self.assertEqual(self.config.read_text(), "# preserve this edit\n[servers]\n")
         self.assertEqual(sum(call[:3] == ["claude", "mcp", "add"] for call in self.records()), 1)
+
+    def test_setup_does_not_copy_app_credentials_to_backups(self):
+        secret = "ghp_" + "x" * 36
+        current = {"mcpServers": {"other": {"command": "other", "env": {"EXAMPLE_SECRET": secret}}}}
+        self.cursor.write_text(json.dumps(current))
+        code, output = self.invoke("setup", "--no-open", "--yes")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(secret, output)
+        self.assertEqual(json.loads(self.cursor.read_text())["mcpServers"]["other"], current["mcpServers"]["other"])
+        for path, data in self.snapshot().items():
+            if path != self.cursor.relative_to(self.home):
+                self.assertNotIn(secret.encode(), data)
+
+    def test_setup_upgrades_legacy_registrations_once(self):
+        _, codex_state = self.fake_codex(standalone=False)
+        launcher = str(self.bin / "wyrit")
+        args = ["mcp", "--config", str(self.config)]
+        old = {"command": launcher, "args": args}
+        for path in (self.claude, self.desktop, self.cursor):
+            data = json.loads(path.read_text())
+            data["mcpServers"]["wyrit"] = old
+            path.write_text(json.dumps(data))
+        codex_state.write_text(json.dumps({"wyrit": {"name": "wyrit", "transport": dict(old, type="stdio")}}))
+        with patch("src.wyrit.cli_clients.temporary_launcher", return_value=False):
+            code, output = self.invoke("setup", "--no-open", "--yes")
+            self.assertEqual(code, 0, output)
+            before = [path.read_bytes() for path in (self.claude, self.desktop, self.cursor, codex_state)]
+            adds = self.records().count(["codex", "mcp", "add", "wyrit", "--", launcher, *args, "--tools-from", "codex"])
+            self.assertEqual(adds, 1)
+            self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
+            self.assertEqual(self.records().count(
+                ["codex", "mcp", "add", "wyrit", "--", launcher, *args, "--tools-from", "codex"]), 1)
+        for raw, app in zip(before, ("claude-code", "claude-desktop", "cursor", "codex"), strict=True):
+            data = json.loads(raw)
+            found = data["wyrit"]["transport"] if app == "codex" else data["mcpServers"]["wyrit"]
+            self.assertEqual(found["args"], [*args, "--tools-from", app])
+        self.assertEqual(before, [path.read_bytes() for path in (self.claude, self.desktop, self.cursor, codex_state)])
 
     def test_update_uses_record_and_ref(self):
         custom = self.home / "custom.toml"

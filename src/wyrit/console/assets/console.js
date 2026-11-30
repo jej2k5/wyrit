@@ -293,6 +293,13 @@ function renderServers() {
     );
     return [server.name, connection, credentials, tools, actions];
   });
+  for (const server of state.app_servers ?? []) {
+    const name = node("div", server.name);
+    name.append(node("div", "from " + server.source, "muted"));
+    const tools = server.tools.map(tool => tool.name + (tool.classification === "write" ? " (write denied)" : ""));
+    rows.push([name, health(server.health), server.credentials_in_app ? "Set in " + server.source : "—",
+      tools.join(", ") || "—", "Writes denied. Change this server in " + server.source + "."]);
+  }
   document.getElementById("server-list").replaceChildren(
     table(["Server", "Health", "Credential", "Tools", "Actions"], rows, "No downstream servers configured.")
   );
@@ -928,6 +935,7 @@ function runCard(row, preview) {
   id.append(document.createTextNode("Run " + run.run_id + " · Ledger "), sourceLink(row.ref));
   article.append(summary, id);
   if (reason) article.append(node("p", reason, "run-reason"));
+  if (run.notice) article.append(node("p", run.notice, "run-reason"));
   article.append(source, save);
   article.append(table(["Call", "Capability", "Outcome", "Duration", "Result size"],
     run.actions.map((action, index) => {

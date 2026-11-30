@@ -13,8 +13,10 @@ npx github:jej2k5/wyrit
 Setup can register Wyrit with Claude Code, Claude Desktop, Cursor, or Codex. If you skipped setup, use the installed launcher and your Wyrit config path to register with Codex.
 
 ```sh
-codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml --tools-from codex
 ```
+
+Wyrit uses supported MCP servers already configured in the app that launches it. Restart the app after setup. Use Wyrit for multi-step work, lists, cross-server jobs, and changes. Use the app’s direct tools for a quick lookup.
 
 See the console with fictional data and no setup.
 

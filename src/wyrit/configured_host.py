@@ -12,9 +12,10 @@ from threading import Lock
 import time
 from uuid import uuid4
 
+from .app_tools import import_app_tools, publish_app_inventory
 from .budgets import RunBudgets
 from .capabilities import CapabilityRegistry, _TOKEN
-from .capture import CaptureStore, sidecar
+from .capture import CaptureStore, contains_credential, sidecar
 from .recordings import Recordings, review_recording
 from .credentials import REMOTE_TYPES, CloudCredentialError, CredentialError, Credentials, Reference
 from .credentials import cloud
@@ -71,7 +72,7 @@ async def _resolve_headers(server, credentials):
     import anyio
 
     if not _uses_store(server):
-        return server, frozenset(value for _, value in server.headers)
+        return server, frozenset(value for _, value in server.headers if value)
 
     headers, secrets = [], set()
     for name, value in server.headers:
@@ -217,7 +218,7 @@ async def _session(server):
 
     if server.transport == "stdio":
         transport = stdio_client(
-            StdioServerParameters(command=server.command, args=list(server.args)),
+            StdioServerParameters(command=server.command, args=list(server.args), env=dict(server.env) or None),
             errlog=subprocess.DEVNULL,
         )
     else:
@@ -268,6 +269,9 @@ class ConfiguredHost:
         self._credentials = Credentials()
         self._worklet_write_lock = Lock()
         self._env_secrets = frozenset()
+        self.app_context = None
+        self.app_tools_notice = None
+        self._app_tools_report = ()
         self._closed = False
         self._budgets = RunBudgets()
         self._ledger_path = None
@@ -335,6 +339,25 @@ class ConfiguredHost:
             slot.adapter = adapter
             if self._servers.get(slot.config.name) is slot:
                 self._record_health(slot)
+                if slot.config.source:
+                    self._publish_app_inventory()
+
+    def _publish_app_inventory(self):
+        if self.app_context is None:
+            return
+        path, app, _, _ = self.app_context
+        rows = []
+        for name, slot in self._servers.items():
+            source = slot.config.source
+            if not source or _contains_secret(name, self._secrets) or contains_credential(name):
+                continue
+            tools = [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification}
+                     for cap in self._safe_capabilities(slot.discovered)
+                     if not contains_credential(cap.adapter_metadata["tool_name"])]
+            rows.append({"name": name, "source": source, "health": slot.health.status,
+                         "reason": slot.health.reason, "credentials_in_app": bool(slot.config.env or slot.config.headers),
+                         "tools": tools})
+        publish_app_inventory(path, self._ledger_path, app, self._app_tools_report, rows)
 
     async def _refresh(self, slot, connection, ready, connection_secrets):
         import anyio
@@ -348,6 +371,7 @@ class ConfiguredHost:
                 excluded_tools=server.exclude,
                 secrets=lambda: connection_secrets | self._secrets, require_all=slot.known is None,
                 deny_writes=server.deny_writes, capability_policies=server.capabilities,
+                credential_pattern=contains_credential if server.source else None,
             )
             if connection.closed:
                 break
@@ -401,7 +425,7 @@ class ConfiguredHost:
                 self._update(slot, "connecting", reason)
 
     async def _connect(self, slot, ready):
-        with _private_transport() if slot.config.headers else nullcontext():
+        with _private_transport() if slot.config.headers or slot.config.env else nullcontext():
             server, secrets = await _resolve_headers(slot.config, slot.credentials)
             slot.active_secrets = secrets
             reason = "Downstream connection failed"
@@ -422,10 +446,13 @@ class ConfiguredHost:
 
     def reload(self, config, *, refresh_credentials=(), refresh_name=None):
         """Apply a validated HostConfig or load and validate a TOML path."""
-        if isinstance(config, (str, PathLike)):
-            config = load_config(config)
-        validate_config(config)
         with self._reload_lock:
+            if isinstance(config, (str, PathLike)):
+                config = load_config(config)
+            if self.app_context is not None:
+                _, app, cwd, notice = self.app_context
+                config = import_app_tools(config, app, cwd, notice)
+            validate_config(config)
             if self._closed:
                 raise RuntimeError("Configured host is closed")
             credentials = replace(config.credentials)
@@ -450,6 +477,8 @@ class ConfiguredHost:
                     new[server.name] = slot if reusable else _Server(server, credentials)
                 self._servers = new
                 self._env_secrets = config.secrets
+                self.app_tools_notice = config.app_tools_notice
+                self._app_tools_report = config.app_tools_report
                 if self._worklets.directory != config.worklets_path:
                     self._worklets = Worklets(config.worklets_path)
                 self._budgets = config.budgets()
@@ -459,6 +488,7 @@ class ConfiguredHost:
                         self._record_health(slot, removed=True)
                 self._ledger_path = config.ledger_path
                 self._capture_paths.add(config.ledger_path or default_ledger_path())
+                self._publish_app_inventory()
                 for slot in new.values():
                     if moved:
                         slot.health_record = None
@@ -702,7 +732,7 @@ class ConfiguredHost:
                         captured = capture_run.sent(key, capability_id, args, secrets | self._secrets)
 
             try:
-                with _private_transport() if _uses_store(slot.config) else nullcontext():
+                with _private_transport() if _uses_store(slot.config) or slot.config.source else nullcontext():
                     result = adapter.dispatch(capability_id, args, deadline=deadline, admit=admit)
             except CallError as error:
                 if error.audit_reason == "CONNECTION_DROP":

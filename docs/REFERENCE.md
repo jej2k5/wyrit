@@ -20,10 +20,22 @@ Setup detects Claude Code, Claude Desktop, Cursor, and Codex. For Codex, detecti
 Use `wyrit setup --print` to see the registration command and skill paths. To register with Codex manually, substitute the absolute paths to your installed Wyrit launcher and config file.
 
 ```sh
-codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml --tools-from codex
 ```
 
-If setup finds a different Wyrit entry in Codex, run `codex mcp remove wyrit` and rerun setup. Setup can install `record-a-worklet` and `make-a-worklet` under `$CODEX_HOME/skills`. Update refreshes the skills installed by Wyrit. Uninstall offers to remove those skills and the Wyrit registration.
+Setup adds `--tools-from` to an earlier registration with the same launcher and config. If setup finds a different Wyrit entry in Codex, run `codex mcp remove wyrit` and rerun setup. Setup can install `record-a-worklet`, `make-a-worklet`, and `use-wyrit` for Claude Code and Codex. Update refreshes the skills installed by Wyrit. Uninstall offers to remove those skills and the Wyrit registration.
+
+## App servers
+
+`wyrit mcp --tools-from APP` selects `claude-code`, `codex`, `claude-desktop`, or `cursor`. Without the flag, Wyrit recognizes the MCP client names `claude-code` and `codex-mcp-client`. If a recognized app disagrees with the flag, the flag wins and Wyrit records the difference in status and Runs.
+
+Claude Code contributes user servers, local servers for the working directory, and approved servers from that directory’s `.mcp.json`. Codex contributes enabled entries from `$CODEX_HOME/config.toml`. Claude Desktop and Cursor contribute servers from their user MCP settings.
+
+Wyrit reads app settings at startup and checks for changes when handling MCP messages. It supports stdio and Streamable HTTP with headers over HTTPS. It skips app-managed sign-in, app bundles, unsupported transports, its own registration, and invalid entries. App credentials stay in the app config and the trusted host uses them at runtime. Shell-style variable references such as `${VAR}` resolve from the Wyrit process environment.
+
+A server in `wyrit.toml` wins when names match. Writes are denied for imported servers. Set `enabled = false` in `[app_tools]` to turn off imports, or list server names in `exclude` to leave them out. After the app connects, `wyrit status` and `wyrit doctor` show the latest import report for each app.
+
+Wyrit treats all imported HTTP header values as secrets. For stdio servers, Wyrit protects values that match a credential pattern or whose keys contain `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `PASSWD`, `AUTH`, `CREDENTIAL` or `PAT`, ignoring case. Add exact environment variable names to `[app_tools].secret_keys` to protect additional values.
 
 `NAME`, `TOOL`, and `HEADER` stand for names that you choose or tool names advertised by the server. Use transport and store options only with their corresponding types. Relative ledger, worklet, and credential file paths are based on the TOML file. The default ledger is `$XDG_STATE_HOME/wyrit/runs.jsonl` or `~/.local/state/wyrit/runs.jsonl`. Deadline and timeout values are seconds. Output limits are bytes.
 
@@ -43,7 +55,7 @@ If setup finds a different Wyrit entry in Codex, run `codex mcp remove wyrit` an
 | `wyrit credentials test` | NAME | `-h, --help, --config` |
 | `wyrit demo` | None | `-h, --help, --port, --no-open` |
 | `wyrit doctor` | None | `-h, --help, --config, --port` |
-| `wyrit mcp` | None | `-h, --help, --config` |
+| `wyrit mcp` | None | `-h, --help, --config, --tools-from` |
 | `wyrit setup` | None | `-h, --help, --config, --port, --no-open, --yes, --print` |
 | `wyrit status` | None | `-h, --help, --config, --port` |
 | `wyrit uninstall` | None | `-h, --help, --config, --yes, --purge` |
@@ -53,12 +65,16 @@ If setup finds a different Wyrit entry in Codex, run `codex mcp remove wyrit` an
 
 | Key | Default |
 | --- | --- |
+| `app_tools` | {} |
 | `credentials` | {} |
 | `ledger_path` | Wyrit state directory / runs.jsonl |
 | `limits` | {} |
 | `recipes_path` | Unset. Deprecated alias for worklets_path |
 | `servers` | {} |
 | `worklets_path` | Worklets disabled |
+| `app_tools.enabled` | true |
+| `app_tools.exclude` | [] |
+| `app_tools.secret_keys` | [] |
 | `servers.NAME.args` | [] |
 | `servers.NAME.capabilities` | {} |
 | `servers.NAME.command` | Required for stdio |
@@ -128,6 +144,7 @@ The two worklet tools require `worklets_path`. The following prompts contain the
 | --- | --- |
 | `record_a_worklet` | Start, stop, and read a recording. |
 | `make_a_worklet` | Choose inputs, test, and submit a worklet. |
+| `use_wyrit` | Choose when to use Wyrit for a job and how to start. |
 
 ## Outcomes and codes
 

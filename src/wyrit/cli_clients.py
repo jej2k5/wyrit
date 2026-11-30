@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
+from .app_tools import APPS, desktop_config
+from .capture import contains_credential
 from .worklet_skills import SKILLS, skill_text
 
 
@@ -35,12 +38,31 @@ def replace_text(path, content, *, original=None):
             temporary.unlink(missing_ok=True)
 
 
+def _has_server_credentials(document):
+    scopes = [document]
+    projects = document.get("projects")
+    if isinstance(projects, dict):
+        scopes.extend(project for project in projects.values() if isinstance(project, dict))
+    for scope in scopes:
+        servers = scope.get("mcpServers")
+        if isinstance(servers, dict) and any(
+            isinstance(server, dict) and (server.get("env") or server.get("headers"))
+            for server in servers.values()
+        ):
+            return True
+    return contains_credential(document)
+
+
 @dataclass(frozen=True)
 class Client:
     name: str
     path: Path
     command: str | None = None
     skills: Path | None = None
+
+    def registration_entry(self, entry):
+        app = next(key for key, name in APPS.items() if name == self.name)
+        return dict(entry, args=[*entry["args"], "--tools-from", app])
 
     def skill_paths(self):
         return [self.skills / name / "SKILL.md" for name in SKILLS] if self.skills else []
@@ -116,20 +138,33 @@ class Client:
         removing = entry is None
         if removing and "wyrit" not in servers:
             return
+        upgrading = False
         if not removing and "wyrit" in servers:
             current = servers["wyrit"]
-            if (isinstance(current, dict) and current.get("command") == entry["command"]
-                    and current.get("args") == entry["args"]):
+            same_launcher = (isinstance(current, dict) and current.get("command") == entry["command"]
+                             and current.get("type", "stdio") == "stdio")
+            plain = (same_launcher and current.keys() <= {"command", "args", "type", "env"}
+                     and not current.get("env"))
+            if plain and current.get("args") == entry["args"]:
                 return
-            if self.command is not None:
-                raise OperatorError("Claude Code has a different Wyrit entry. Run claude mcp remove --scope user wyrit and rerun setup.")
+            upgrading = plain and current.get("args") == entry["args"][:-2]
+            if not upgrading:
+                action = ("Run claude mcp remove --scope user wyrit" if self.command is not None
+                          else f"Remove the Wyrit entry from {self.name}")
+                raise OperatorError(f"{self.name} has a different Wyrit entry. {action} and rerun setup.")
         action = "Remove Wyrit from" if removing else "Register Wyrit with"
         if not yes and not confirm(f"{action} {self.name}"):
             print(f"Kept the MCP settings in {self.name}.")
             return
         if self.command == "":
             raise OperatorError("Claude Code is missing from PATH. Restore the claude command and retry.")
-        if original is not None:
+        if upgrading:
+            current["args"] = entry["args"]
+            replace_text(self.path, json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+                         original=original)
+            print(f"Updated Wyrit registration for {self.name}.")
+            return
+        if original is not None and not _has_server_credentials(document):
             with tempfile.NamedTemporaryFile(dir=self.path.parent,
                                              prefix=self.path.name + ".bak.", delete=False) as backup:
                 backup.write(original)
@@ -208,18 +243,32 @@ class CodexClient(Client):
             return
         if not removing and current is not None:
             transport = current.get("transport")
-            if (isinstance(transport, dict) and transport.get("type") == "stdio"
-                    and transport.get("command") == entry["command"]
-                    and transport.get("args") == entry["args"]):
+            same_launcher = (isinstance(transport, dict) and transport.get("type") == "stdio"
+                             and transport.get("command") == entry["command"])
+            plain = (same_launcher and all(not transport.get(field) for field in ("env", "env_vars", "cwd"))
+                     and current.get("enabled", True) is True and not current.get("required")
+                     and all(current.get(field) is None for field in
+                             ("enabled_tools", "disabled_tools", "startup_timeout_sec", "tool_timeout_sec")))
+            try:
+                with self.path.open("rb") as stream:
+                    saved = tomllib.load(stream).get("mcp_servers", {}).get("wyrit")
+            except FileNotFoundError:
+                saved = None
+            except (OSError, ValueError, AttributeError):
+                raise OperatorError("Could not read Codex MCP settings. Check config.toml and run setup again.") from None
+            if saved is not None:
+                plain = plain and saved == {"command": transport["command"], "args": transport["args"]}
+            if plain and transport.get("args") == entry["args"]:
                 return
-            raise OperatorError("Codex has a different Wyrit entry. Run codex mcp remove wyrit and rerun setup.")
+            if not (plain and transport.get("args") == entry["args"][:-2]):
+                raise OperatorError("Codex has a different Wyrit entry. Run codex mcp remove wyrit and rerun setup.")
         action = "Remove Wyrit from" if removing else "Register Wyrit with"
         if not yes:
             if not confirm(f"{action} {self.name}"):
                 print(f"Kept the MCP settings in {self.name}.")
                 return
-            if self.registration() != current:
-                raise OperatorError("Codex MCP settings changed. Run the command again.")
+        if self.registration() != current:
+            raise OperatorError("Codex MCP settings changed. Run the command again.")
         command = ["remove", "wyrit"] if removing else self.add_command(entry)[2:]
         if self.run_mcp(*command).returncode:
             raise OperatorError("Could not change Codex MCP settings. Run codex mcp list to check them.")
@@ -235,22 +284,15 @@ def confirm(message):
 
 def clients():
     home = Path.home()
-    if sys.platform == "darwin":
-        desktop = home / "Library" / "Application Support"
-    elif sys.platform == "win32":
-        desktop = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
-    else:
-        desktop = None
     claude = shutil.which("claude")
     claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home)
     path = claude_home / ".claude.json"
     if claude or path.is_file():
         skills = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "skills"
         yield Client("Claude Code", path.resolve(), claude or "", skills)
-    if desktop is not None:
-        path = desktop / "Claude" / "claude_desktop_config.json"
-        if path.is_file():
-            yield Client("Claude Desktop", path.resolve())
+    path = desktop_config(home)
+    if path is not None and path.is_file():
+        yield Client("Claude Desktop", path.resolve())
     cursor = home / ".cursor" / "mcp.json"
     if cursor.is_file():
         yield Client("Cursor", cursor.resolve())

@@ -18,7 +18,7 @@ Select a successful run with retained source to save it as a worklet. To use sev
 
 ## Servers
 
-Add, edit, test, enable, or remove downstream servers. Use credential references for HTTPS headers. **Reload file** picks up changes made outside this console.
+Add, edit, test, enable, or remove downstream servers. Use credential references for HTTPS headers. App servers appear after the app connects to Wyrit. The Servers page shows their source, discovered tools, and write policy from the latest observation. Change these servers in the app that owns them. **Reload file** picks up changes made outside this console.
 
 ## Capabilities and policy
 
