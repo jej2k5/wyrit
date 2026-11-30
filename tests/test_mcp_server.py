@@ -119,7 +119,8 @@ class MCPServerTests(unittest.TestCase):
         self.connect(CapabilityRegistry(capabilities), dispatch,
                      [cap.id for cap in capabilities if cap.id != "demo.private"])
         tools = self.call(self.session.list_tools).tools
-        self.assertEqual({tool.name for tool in tools}, {"search", "execute", "start_recording", "stop_recording"})
+        self.assertEqual({tool.name for tool in tools},
+                         {"search", "execute", "start_recording", "stop_recording", "get_recording"})
         matches = self.tool("search", query="format")["matches"]
         self.assertEqual(len(matches), 5)
         self.assertEqual(matches[0], {

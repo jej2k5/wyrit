@@ -120,7 +120,7 @@ def _state(data, capabilities):
     return "runnable", None
 
 
-def scan(source):
+def scan(source, *, occurrences=False):
     node = shutil.which("node")
     if node is None:
         raise ConfigError("Node.js is required to validate worklet source.")
@@ -134,7 +134,8 @@ def scan(source):
         raise ConfigError("Could not validate worklet source.") from None
     if checked.returncode != 0:
         raise ConfigError('Use valid JavaScript with direct tools.call("literal-id", arguments) calls.')
-    return json.loads(checked.stdout)
+    calls = json.loads(checked.stdout)
+    return calls if occurrences else sorted(set(calls))
 
 
 def _write(path, raw, *, new=False):
@@ -236,7 +237,7 @@ class Worklets:
                     "reason": "Worklet file is invalid or contains sensitive data."}
 
     def propose(self, name, description, input_schema, source, capabilities, secrets, *,
-                proposed_by="Unknown proposer", source_run=None, recording=None):
+                proposed_by="Unknown proposer", source_run=None, recording=None, proposer_note=None):
         path = self.path(name)
         if path.exists() or path.is_symlink():
             raise ConfigError("A worklet file with that name already exists.")
@@ -252,6 +253,10 @@ class Worklets:
             data["proposal"]["source_run"] = source_run
         if recording is not None:
             data["proposal"]["recording"] = recording
+        if proposer_note is not None:
+            if not isinstance(proposer_note, str) or len(proposer_note) > 2000:
+                raise ConfigError("Enter a proposer's note of at most 2,000 characters.")
+            data["proposal"]["proposer_note"] = proposer_note
         try:
             _content(data, name, secrets)
         except (ValueError, SchemaError, RecursionError):

@@ -118,7 +118,16 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
         token = session_scope.set(scope)
         try:
             context = RunContext(scope[1], "mcp", "mcp") if scope else proxy_context
-            return await run(context)
+            started = scope[0].clock() if scope else None
+            result = await run(context)
+            if scope:
+                try:
+                    notice = await to_thread.run_sync(scope[0].notice, scope[1], started)
+                except (OSError, StorageError):
+                    notice = None
+                if notice:
+                    result["recording_notice"] = notice
+            return result
         finally:
             session_scope.reset(token)
 
@@ -222,6 +231,19 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
             raise ToolError("Could not stop the recording.") from None
 
     @server.tool()
+    async def get_recording(recording: str) -> dict[str, Any]:
+        """Read a retained recording by ID and get its worklet draft."""
+        store = Recordings(registry.ledger_path) if live else static_store
+        try:
+            data = await to_thread.run_sync(
+                lambda: store.get(recording, registry.capture_secrets if live else (), allow_open=True))
+            return {"recording": data, "draft": draft(data)}
+        except ConfigError as error:
+            raise ToolError(str(error)) from None
+        except (OSError, StorageError):
+            raise ToolError("Could not read the recording.") from None
+
+    @server.tool()
     async def search(query: str) -> dict[str, Any]:
         """Find up to five relevant capabilities with schemas and JavaScript usage."""
         if live:
@@ -257,14 +279,16 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
     if live:
         @server.tool()
         async def propose_worklet(name: str, description: str, input_schema: dict[str, Any],
-                                  source: str, ctx: Context, recording: str | None = None) -> dict[str, Any]:
+                                  source: str, ctx: Context, recording: str | None = None,
+                                  proposer_note: str | None = None) -> dict[str, Any]:
             """Save a new pending worklet for operator review."""
             try:
                 params = ctx.session.client_params
                 proposer = params.clientInfo.name if params is not None else "MCP client"
                 return await to_thread.run_sync(
                     lambda: registry.propose_worklet(name, description, input_schema, source, allowed,
-                                                     proposed_by=proposer, recording=recording),
+                                                     proposed_by=proposer, recording=recording,
+                                                     proposer_note=proposer_note),
                 )
             except ConfigError as error:
                 raise ToolError(str(error)) from None

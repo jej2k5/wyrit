@@ -14,7 +14,7 @@ process.stdin.on("end", () => {
             throw new Error();
         }
         const stack = [ast];
-        const capabilities = new Set();
+        const capabilities = [];
         while (stack.length) {
             const node = stack.pop();
             const callee = node.callee;
@@ -22,7 +22,7 @@ process.stdin.on("end", () => {
                 !callee.computed && callee.object.name === "tools" && callee.property.name === "call") {
                 const first = node.arguments[0];
                 if (first?.type !== "Literal" || typeof first.value !== "string") throw new Error();
-                capabilities.add(first.value);
+                capabilities.push(first.value);
                 stack.push(...node.arguments);
                 continue;
             }
@@ -33,7 +33,7 @@ process.stdin.on("end", () => {
                 else if (child?.type) stack.push(child);
             }
         }
-        process.stdout.write(JSON.stringify([...capabilities].sort()));
+        process.stdout.write(JSON.stringify(capabilities.sort()));
     } catch {
         process.exitCode = 1;
     }

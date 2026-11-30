@@ -575,14 +575,14 @@ class ConfiguredHost:
                 if recording:
                     try:
                         data = Recordings(path).get(recording, secrets)
+                        entry["missing_recording_runs"] = data["missing_runs"]
+                        entry["recording_steps"] = review_recording(data, entry["source"])
                     except ConfigError as error:
                         entry["recording_message"] = str(error)
-                    else:
-                        entry["recording_steps"] = review_recording(data, entry["source"])
         return entries
 
     def propose_worklet(self, name, description, input_schema, source, allowed, *,
-                       proposed_by="Unknown proposer", source_run=None, recording=None):
+                       proposed_by="Unknown proposer", source_run=None, recording=None, proposer_note=None):
         with self._worklet_write_lock:
             with self._lock:
                 worklets = self._worklets
@@ -591,7 +591,8 @@ class ConfiguredHost:
             if recording is not None:
                 Recordings(path).get(recording, secrets)
             return worklets.propose(name, description, input_schema, source, capabilities, secrets,
-                                   proposed_by=proposed_by, source_run=source_run, recording=recording)
+                                   proposed_by=proposed_by, source_run=source_run, recording=recording,
+                                   proposer_note=proposer_note)
 
     def change_worklet(self, action, name, revision, operator, console_secrets):
         with self._worklet_write_lock:

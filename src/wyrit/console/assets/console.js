@@ -781,6 +781,9 @@ function showRecording({recording, draft}) {
     node("pre", JSON.stringify({recording, draft}, null, 2), "run-source"));
   panel.replaceChildren(node("h3", "Worklet draft"), node("p", "Recording ID " + recording.id, "mono"),
     data, saveSourceForm(draft.source, {action: "propose_recording", recording: recording.id}, close));
+  if (recording.notice) panel.insertBefore(node("p", recording.notice), data);
+  if (recording.incomplete) panel.insertBefore(node("p",
+    "Recording is incomplete. Missing runs " + recording.missing_runs.join(", ") + "."), data);
   panel.scrollIntoView({block: "nearest"});
 }
 
@@ -1286,16 +1289,24 @@ async function renderWorklets() {
           " on " + worklet.approval.approved_at));
       }
       detail.append(node("h3", "Source"), node("pre", worklet.source, "run-source"));
+      if (worklet.proposal?.proposer_note) {
+        detail.append(node("h3", "Proposer's note"), node("p", worklet.proposal.proposer_note, "prose"));
+      }
+      if (worklet.missing_recording_runs?.length) {
+        detail.append(node("p", "Recording is incomplete. Missing runs " +
+          worklet.missing_recording_runs.join(", ") + "."));
+      }
       if (worklet.recording_steps) {
         detail.append(node("h3", "Recorded steps"), table(
-          ["Step", "Run", "Calls", "Draft reference"],
+          ["Step", "Run", "Calls", "Proposed source"],
           worklet.recording_steps.map(step => [
             String(step.number), step.outcome,
             step.calls.map(call => (call.capability ?? "Redacted") + " " + call.code +
               (call.redacted ? " (redacted)" : "")).join(", ") || "No calls",
             step.dropped ? "Dropped" : "Referenced",
           ]), "No recorded steps."));
-      } else if (worklet.recording_message) {
+      }
+      if (worklet.recording_message) {
         detail.append(node("p", worklet.recording_message));
       }
       detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(worklet.input_schema, null, 2), "run-source"));

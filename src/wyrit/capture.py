@@ -74,6 +74,8 @@ class CaptureStore:
                             closed REAL, expires REAL)""")
                         db.execute("""CREATE TABLE IF NOT EXISTS recording_steps (
                             run TEXT PRIMARY KEY, created REAL, expires REAL, data TEXT, servers TEXT, explicit INTEGER)""")
+                        db.execute("""CREATE TABLE IF NOT EXISTS recording_closures (
+                            recording TEXT PRIMARY KEY, reason TEXT)""")
                         db.execute("""CREATE TABLE IF NOT EXISTS recording_links (
                             recording TEXT, position REAL, run TEXT, pending INTEGER, PRIMARY KEY (recording, run))""")
                     yield db
@@ -213,7 +215,10 @@ class CaptureStore:
             db.execute("DELETE FROM recording_steps WHERE expires <= ?", (now,))
             db.execute("DELETE FROM recordings WHERE expires <= ?", (now,))
             db.execute("DELETE FROM recording_links WHERE recording NOT IN (SELECT id FROM recordings)")
-            db.execute("DELETE FROM recording_sessions WHERE until <= ?", (now,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'recording_closures'").fetchone():
+                db.execute("DELETE FROM recording_closures WHERE recording NOT IN (SELECT id FROM recordings)")
+            db.execute("""DELETE FROM recording_sessions WHERE until <= ? AND id NOT IN
+                       (SELECT session FROM recordings WHERE closed IS NULL AND session IS NOT NULL)""", (now,))
 
     def purge(self):
         with self._database() as db:
@@ -265,10 +270,13 @@ class RunCapture:
         try:
             self.policies = self.store.policies()
             self.source_policies = self.store.source_policies()
-            if self.recordings is not None and self.recordings.path == self.store.path:
-                self.position, self.recording = self.recordings.admit(self.session, self.run_id)
         except (OSError, sqlite3.Error, ValueError):
             pass
+        if self.recordings is not None and self.recordings.path == self.store.path:
+            try:
+                self.position, self.recording = self.recordings.admit(self.session, self.run_id)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
 
     def sent(self, key, capability, args, secrets):
         with self.lock:
@@ -312,7 +320,11 @@ class RunCapture:
                     "outcome": status,
                 }, servers, self.source_policies, self.policies, self.recording, self.position, secrets)
             except (OSError, sqlite3.Error, ValueError, RecursionError):
-                pass
+                if self.recording:
+                    try:
+                        self.recordings.mark_missing(self.recording, self.run_id, self.position)
+                    except (OSError, sqlite3.Error):
+                        pass
         if (_contains_secret(self.source, secrets) or contains_credential(self.source)
                 or any(_contains_secret(list(server), secrets) or contains_credential(list(server))
                        for server in servers)):

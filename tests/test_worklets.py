@@ -11,10 +11,11 @@ import warnings
 from anyio.from_thread import start_blocking_portal
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from bench.agent import read_outcomes
 from native_support import require_native
 from src.wyrit.configured_host import configured_host
 from src.wyrit.host_config import ConfigError, load_config
-from src.wyrit.ledger import read_ledger
+from src.wyrit.ledger import append_record, open_ledger, read_ledger
 from src.wyrit.mcp_server import create_server
 from src.wyrit.recordings import DEFAULT_SOURCE_SECONDS, Recordings, draft
 from src.wyrit.runtime import RunResult
@@ -30,6 +31,22 @@ SCHEMA = {
 
 
 class WorkletNamingTests(unittest.TestCase):
+    def test_ledger_and_bench_read_mixed_field_names(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = directory / "runs.jsonl"
+        old = b'{"recipe":"old","outcome":"SUCCESS","actions":[]}\n'
+        path.write_bytes(old)
+        with open_ledger(path) as fd:
+            append_record(fd, {"worklet": "new", "outcome": "SUCCESS", "actions": []})
+        first, second = path.read_bytes().splitlines(keepends=True)
+        self.assertEqual(first, old)
+        self.assertIn(b'"worklet":"new"', second)
+        self.assertNotIn(b'"recipe"', second)
+        self.assertEqual([row["worklet"] for row in read_ledger(path)], ["old", "new"])
+        successful = []
+        read_outcomes(path, lambda name: name, [], [], successful_worklets=successful)
+        self.assertEqual(successful, ["old", "new"])
+
     def test_legacy_config_key_warns_once_and_conflicts_with_new_key(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         config = directory / "wyrit.toml"
@@ -58,7 +75,6 @@ class WorkletNamingTests(unittest.TestCase):
                 'data["worklets_path"] = data.pop("recipes_path")',
             },
             "src/wyrit/ledger.py": {
-                'record["recipe"] = record.pop("worklet")',
                 'if "recipe" in record:',
                 'record.setdefault("worklet", record.pop("recipe"))',
                 'if record.get("reason") == "RECIPE_UNDECLARED":',
@@ -142,8 +158,10 @@ class WorkletTests(unittest.TestCase):
                                         "code": code, "arguments_available": True,
                                         "arguments": {"number": 1}}]},
                             set(), {}, {}, active, position, ())
+        store.mark_missing(recording, "missing-run", position)
         stopped = store.close("test-session")
-        request = self.proposal(draft(stopped)["source"])
+        request = self.proposal('// Recorded step 1\n' + draft(stopped)["source"].split("\n", 1)[1])
+        request["proposer_note"] = "I kept the first step and dropped the second."
         with patch("src.wyrit.configured_host.Recordings", return_value=store):
             missing = self.call("propose_worklet", **request, recording="0" * 32)
             self.assertTrue(missing.isError)
@@ -158,8 +176,10 @@ class WorkletTests(unittest.TestCase):
             self.assertEqual(proposed["recording"], recording)
             worklet, = self.host.worklets(details=True)
         self.assertEqual(worklet["proposal"]["recording"], recording)
+        self.assertEqual(worklet["proposal"]["proposer_note"], request["proposer_note"])
         self.assertEqual(worklet["state"], "pending")
-        self.assertEqual([step["dropped"] for step in worklet["recording_steps"]], [True, False])
+        self.assertEqual(worklet["missing_recording_runs"], ["missing-run"])
+        self.assertEqual([step["dropped"] for step in worklet["recording_steps"]], [True, False, True])
         self.assertEqual(worklet["recording_steps"][0]["calls"][0]["code"], "TOOL_ERROR")
 
     def test_recording_captures_an_approved_worklet_run(self):

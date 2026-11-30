@@ -29,10 +29,6 @@ def open_ledger(path):
 
 
 def append_record(fd, record):
-    # Keep the existing field name in the on-disk format.
-    if "worklet" in record:
-        record = dict(record)
-        record["recipe"] = record.pop("worklet")
     remaining = memoryview(json.dumps(record, separators=(",", ":")).encode() + b"\n")
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
