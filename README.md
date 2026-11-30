@@ -10,6 +10,12 @@ Install with Node.js, npm, and Git on your path.
 npx github:jej2k5/wyrit
 ```
 
+Setup can register Wyrit with Claude Code, Claude Desktop, Cursor, or Codex. If you skipped setup, use the installed launcher and your Wyrit config path to register with Codex.
+
+```sh
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
+```
+
 See the console with fictional data and no setup.
 
 ```sh

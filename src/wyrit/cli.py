@@ -12,7 +12,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from .cli_clients import OperatorError, clients
+from .cli_clients import CodexClient, OperatorError, clients
 from .host_config import ConfigError
 from .cli_install import (
     DEFAULT_SOURCE, executable_cache, installation, record_source, recorded_source, source_path, update, uv_tool,
@@ -136,13 +136,15 @@ def status(args, *, doctor=False):
                    else "The console is not running for this config. Start wyrit console."))
     detected = list(clients())
     if not detected:
-        checks.append((False, "No MCP clients found. Install Claude Code, Claude Desktop, or Cursor."))
+        checks.append((False, "No MCP clients found. Install Claude Code, Claude Desktop, Cursor, or Codex."))
     for client in detected:
         for path in client.skill_paths():
             if path.is_file():
                 checks.append((True, f"Installed skill at {path}."))
+            elif isinstance(client, CodexClient):
+                checks.append((False, f"Codex skill {path.parent.name} is missing. Run wyrit setup to install it."))
         try:
-            registered = "wyrit" in client.read()[1].get("mcpServers", {})
+            registered = client.registered()
         except OperatorError as error:
             checks.append((False, str(error)))
             continue
@@ -180,9 +182,10 @@ def console(args):
 
 def setup(args):
     config = args.config
-    detected = [client for client in clients() if client.command != ""]
+    detected = [client for client in clients()
+                if client.command != "" or isinstance(client, CodexClient)]
     if not detected:
-        print("No MCP clients found. Install Claude Code, Claude Desktop, or Cursor to register Wyrit.")
+        print("No MCP clients found. Install Claude Code, Claude Desktop, Cursor, or Codex to register Wyrit.")
     if detected:
         launcher = Path(sys.argv[0])
         names = {"wyrit", "wyrit.exe"}

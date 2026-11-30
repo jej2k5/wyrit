@@ -13,6 +13,18 @@
 
 Use `--config` to select a TOML file. The default is `$XDG_CONFIG_HOME/wyrit/wyrit.toml` or `~/.config/wyrit/wyrit.toml` on Unix, and `%APPDATA%/wyrit/wyrit.toml` or the user's `AppData/Roaming` equivalent on Windows. `--port` defaults to 4790 and accepts 1 through 65535. `-h` and `--help` show parser help.
 
+## MCP clients
+
+Setup detects Claude Code, Claude Desktop, Cursor, and Codex. For Codex, detection uses the `codex` command on PATH or `$CODEX_HOME/config.toml`. The default Codex home is `~/.codex`. Registration and removal require the `codex` command.
+
+Use `wyrit setup --print` to see the registration command and skill paths. To register with Codex manually, substitute the absolute paths to your installed Wyrit launcher and config file.
+
+```sh
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
+```
+
+If setup finds a different Wyrit entry in Codex, run `codex mcp remove wyrit` and rerun setup. Setup can install `record-a-worklet` and `make-a-worklet` under `$CODEX_HOME/skills`. Update refreshes the skills installed by Wyrit. Uninstall offers to remove those skills and the Wyrit registration.
+
 `NAME`, `TOOL`, and `HEADER` stand for names that you choose or tool names advertised by the server. Use transport and store options only with their corresponding types. Relative ledger, worklet, and credential file paths are based on the TOML file. The default ledger is `$XDG_STATE_HOME/wyrit/runs.jsonl` or `~/.local/state/wyrit/runs.jsonl`. Deadline and timeout values are seconds. Output limits are bytes.
 
 <!-- Generated reference start -->
