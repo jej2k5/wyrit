@@ -2,12 +2,24 @@
 
 ## Docker Desktop
 
-On 2026-11-30, the operator verified Wyrit inside Docker Desktop on its Linux 6.12 kernel on arm64. The readiness check, all six containment probes, and the memory limit check passed with two Docker settings. After adding the missing suite files to the image, 216 tests ran with 2 browser skips.
+On 2026-11-30, the operator verified the narrow profile on Docker Desktop with Docker 29.1.2, Linux 6.12, and arm64. Readiness, all six containment probes, and the memory limit check passed. The suite ran 222 tests with 2 browser skips. The baseline was `vendor/github.com/moby/profiles/seccomp/default.json` from the Moby tag `docker-v29.1.2`. [Baseline profile](https://raw.githubusercontent.com/moby/moby/docker-v29.1.2/vendor/github.com/moby/profiles/seccomp/default.json)
 
-- `--security-opt seccomp=<narrow profile>` allows the two argument-matched namespace calls in `examples/container/seccomp-readiness-rules.json`. Docker's default syscall filter blocked namespace creation in the operator's run. The operator used `seccomp=unconfined` as a diagnostic. It removes Docker's outer syscall filter. The narrow profile still needs a live run. The baseline can still block mounts required by Bubblewrap. [Moby default seccomp profile](https://github.com/moby/profiles/blob/main/seccomp/default.json)
-- `--security-opt systempaths=unconfined` removes Docker's default masked and read-only system path restrictions. Docker's read-only `/proc/sys` blocked Bubblewrap from writing `/proc/sys/user/max_user_namespaces` inside the new namespace. Bubblewrap uses that write to prevent nested user namespaces. [Moby system path defaults](https://github.com/moby/moby/blob/master/daemon/pkg/oci/defaults.go)
+Use the narrow profile with `--security-opt systempaths=unconfined`. This setting removes Docker's default masked and read-only system path restrictions. Docker's read-only `/proc/sys` blocked Bubblewrap from writing `/proc/sys/user/max_user_namespaces` inside the new namespace. Bubblewrap uses that write to prevent nested user namespaces. [Moby system path defaults](https://github.com/moby/moby/blob/master/daemon/pkg/oci/defaults.go)
 
-Use the narrow profile and run the full verifier on your daemon. The [Phase 40 handoff](HANDOFF_PHASE_40.md) shows how to get the matching baseline and generate the profile. From the repository root, with `docker-seccomp-narrow.json` in the current directory, run:
+The narrow profile adds six syscall allowances from `examples/container/seccomp-readiness-rules.json`.
+
+- `clone` starts the sandbox child with the required namespace flags.
+- `unshare` with `CLONE_NEWUSER` creates a new user namespace.
+- `mount` isolates mount propagation and sets up the sandbox filesystem.
+- `umount2` detaches the old root filesystem.
+- `pivot_root` switches to the sandbox root filesystem.
+- `sethostname` sets the hostname to `wyrit` in the sandbox's UTS namespace.
+
+In the Docker 29.1.2 baseline, `mount`, `umount2`, and `sethostname` are allowed only for containers with `CAP_SYS_ADMIN`. The baseline has no allow rule for `pivot_root`. The narrow profile lets all four calls reach the kernel without granting any capability. The kernel still checks capabilities in the user namespace that owns the relevant mount or UTS namespace. [Baseline capability rules](https://github.com/moby/moby/blob/docker-v29.1.2/vendor/github.com/moby/profiles/seccomp/default.json#L603-L637)
+
+Use `seccomp=unconfined` only as a diagnostic. It removes Docker's outer syscall filter.
+
+Follow the [Phase 41 handoff](HANDOFF_PHASE_41.md) to get the matching baseline and run the verifier on your daemon. For a direct run, place `docker-seccomp-narrow.json` in the repository root and run the following.
 
 ```sh
 docker build -f examples/container/Dockerfile -t wyrit-linux-verification .

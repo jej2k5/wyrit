@@ -36,11 +36,28 @@ class LinuxContainerTests(unittest.TestCase):
         )
 
     def test_profile_appends_only_readiness_rules(self):
+        expected_rules = [
+            {
+                "names": ["clone"],
+                "action": "SCMP_ACT_ALLOW",
+                "args": [{"index": 0, "value": 2080505873, "op": "SCMP_CMP_EQ"}],
+            },
+            {
+                "names": ["unshare"],
+                "action": "SCMP_ACT_ALLOW",
+                "args": [{"index": 0, "value": 268435456, "op": "SCMP_CMP_EQ"}],
+            },
+            {
+                "names": ["mount", "umount2", "pivot_root", "sethostname"],
+                "action": "SCMP_ACT_ALLOW",
+            },
+        ]
+        self.assertEqual(READINESS_RULES, expected_rules)
         result = self.generate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {
             **self.baseline,
-            "syscalls": self.baseline["syscalls"] + READINESS_RULES,
+            "syscalls": self.baseline["syscalls"] + expected_rules,
         })
 
     def test_profile_refuses_extra_rules(self):
@@ -97,6 +114,7 @@ elif args[0] == "run":
         self.assertEqual([args[0] for args in calls], ["info", "build", "run"])
         for args in calls:
             self.assertNotIn("--privileged", args)
+            self.assertNotIn("seccomp=unconfined", args)
         run = calls[-1]
         seccomp = run[3]
         self.assertTrue(seccomp.startswith("seccomp="), run)
