@@ -22,3 +22,5 @@ Generated code is untrusted. The Wyrit host is trusted to hold authority, valida
 Primary threats include credential exfiltration, ambient host access, confused-deputy routing, cross-run message confusion, stale run IDs, serialization abuse, resource exhaustion, oversized IPC, unauthorized capability invocation, and misleading cancellation semantics.
 
 Platform-specific enforcement implements a portable security contract. It must not silently weaken that contract.
+
+Where each platform's enforcement is verified, and the exact container settings Linux needs, is in [Linux](LINUX.md). Linux stays refused until it is verified on the machine it runs on (WY-SEC-007).

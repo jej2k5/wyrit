@@ -1,6 +1,22 @@
 #!/bin/sh
 set -eu
+mode=default
+case "$#:${1:-}" in
+    0:) baseline=${WYRIT_DOCKER_DEFAULT_SECCOMP:-} ;;
+    2:--narrow) mode=narrow; baseline=$2 ;;
+    *) echo 'Usage: verify-linux-container.sh [--narrow DOCKER_DEFAULT_SECCOMP_JSON]' >&2; exit 2 ;;
+esac
+case "$baseline" in
+    /*|'') ;;
+    *) baseline=$PWD/$baseline ;;
+esac
 cd "$(dirname "$0")/.."
+
+build_profile() {
+    profile=$(mktemp "${TMPDIR:-/tmp}/wyrit-seccomp.XXXXXXXX") || return
+    trap 'rm -f "$profile"' EXIT
+    python3 scripts/docker-seccomp-profile.py "$baseline" >"$profile"
+}
 
 command -v docker >/dev/null 2>&1 || { echo 'Docker CLI is required' >&2; exit 1; }
 docker info --format '{{.OSType}}' | grep -qx linux || {
@@ -9,7 +25,17 @@ docker info --format '{{.OSType}}' | grep -qx linux || {
 }
 
 image=wyrit-linux-verification
+if [ "$mode" = narrow ]; then
+    build_profile
+fi
 docker build -f examples/container/Dockerfile -t "$image" .
+if [ "$mode" = narrow ]; then
+    printf 'Running full verification with seccomp=%s and systempaths=unconfined.\n' "$profile"
+    docker run --rm --security-opt "seccomp=$profile" --security-opt systempaths=unconfined \
+        "$image" scripts/verify-linux.sh
+    exit 0
+fi
+
 printf 'Running with Docker default security settings at %s.\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 status=0
 docker run --rm "$image" sh -c '
@@ -54,22 +80,8 @@ if [ "$status" -ne 0 ]; then
         fi
     }
 
-    if [ -n "${WYRIT_DOCKER_DEFAULT_SECCOMP:-}" ]; then
-        profile=$(mktemp "${TMPDIR:-/tmp}/wyrit-seccomp.XXXXXXXX")
-        trap 'rm -f "$profile"' EXIT
-        if python3 -c '
-import json
-import sys
-
-with open(sys.argv[1]) as source:
-    profile = json.load(source)
-with open("examples/container/seccomp-readiness-rules.json") as source:
-    rules = json.load(source)
-if profile["defaultAction"] != "SCMP_ACT_ERRNO":
-    sys.exit("Expected a Docker default-deny seccomp baseline")
-profile["syscalls"].extend(rules)
-json.dump(profile, sys.stdout)
-' "$WYRIT_DOCKER_DEFAULT_SECCOMP" >"$profile"; then
+    if [ -n "$baseline" ]; then
+        if build_profile; then
             diagnostic seccomp "seccomp=$profile"
         else
             echo 'Seccomp diagnostic unavailable: could not construct the narrow profile.' >&2

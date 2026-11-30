@@ -23,6 +23,7 @@ wyrit demo
 ```
 
 - [Quickstart](docs/QUICKSTART.md)
+- [Linux sandbox verification](docs/LINUX.md)
 - [Console](docs/CONSOLE.md)
 - [Worklets](docs/WORKLETS.md)
 - [Credentials](docs/CREDENTIALS.md)
