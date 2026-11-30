@@ -14,7 +14,7 @@ from src.wyrit.embed import Capability, CapabilityError, Host, RunContext
 from src.wyrit.invocation import CALL_CODES
 from src.wyrit.ledger import read_ledger
 from src.wyrit.native_sandbox import SandboxUnavailable
-from src.wyrit.recipes import Recipes
+from src.wyrit.worklets import Worklets
 from test_budgets import PEER
 
 
@@ -188,13 +188,13 @@ class EmbedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(record["type"], record["context_id"]) for record in records],
                          [("run", ALICE.context_id)])
 
-    async def test_recipes_require_approval_schema_and_current_catalog(self):
+    async def test_worklets_require_approval_schema_and_current_catalog(self):
         require_native(self)
         with tempfile.TemporaryDirectory() as directory:
-            recipes = Recipes(Path(directory))
+            worklets = Worklets(Path(directory))
             catalog = {cap.id: cap for cap in (READ, WRITE)}
             schema = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
-            recipes.propose("sample", "Read a sample", schema, """
+            worklets.propose("sample", "Read a sample", schema, """
                 let write;
                 try { await tools.call("data.write", args); }
                 catch (error) { write = error.reason; }
@@ -207,17 +207,17 @@ class EmbedTests(unittest.IsolatedAsyncioTestCase):
 
             records = []
             host = Host(lambda ctx: catalog.values() if ctx is ALICE else [READ], dispatch,
-                        recipes=directory, ledger_sink=records.append)
+                        worklets=directory, ledger_sink=records.append)
             with self.assertRaisesRegex(ValueError, "pending"):
-                await host.run_recipe("sample", {"n": 3}, ALICE)
-            entry = recipes.get("sample", catalog, set())
-            recipes.change("approve", "sample", entry["revision"], "reviewer", catalog, set())
+                await host.run_worklet("sample", {"n": 3}, ALICE)
+            entry = worklets.get("sample", catalog, set())
+            worklets.change("approve", "sample", entry["revision"], "reviewer", catalog, set())
             self.assertIn("sample [write]", host.catalog_text(ALICE))
             self.assertNotIn("sample [write]", host.catalog_text(BOB))
             with self.assertRaisesRegex(ValueError, "INVALID_ARGUMENTS"):
-                await host.run_recipe("sample", {"n": "3"}, ALICE)
+                await host.run_worklet("sample", {"n": "3"}, ALICE)
             with self.assertRaisesRegex(ValueError, "stale"):
-                await host.run_recipe("sample", {"n": 3}, BOB)
-            result = await host.run_recipe("sample", {"n": 3}, ALICE)
+                await host.run_worklet("sample", {"n": 3}, BOB)
+            result = await host.run_worklet("sample", {"n": 3}, ALICE)
             self.assertEqual(result["value"], ["WRITE_POLICY", 3], result)
-            self.assertEqual(records[0]["recipe"], "sample")
+            self.assertEqual(records[0]["worklet"], "sample")

@@ -11,12 +11,13 @@ from unittest.mock import Mock, patch
 from mcp import ClientSession, types
 
 from bench.__main__ import ROOT, main
-from bench.agent import check_answer, create_server, run_agent
+from bench.agent import check_answer, create_server, read_outcomes, run_agent
 from bench.clients import github_snapshot
 from bench.generate_fan_out import generate
 from bench.tasks import GENERATED_MANIFEST, canonical, check, digest, github_fixture, load_tasks
 from native_support import require_native
 from src.wyrit.invocation import CallError
+from src.wyrit.ledger import append_record, open_ledger
 from src.wyrit.native_sandbox import SandboxUnavailable
 
 
@@ -40,6 +41,15 @@ def answer(value, *, input_tokens=19):
 
 
 class BenchTests(unittest.TestCase):
+    def test_read_outcomes_reports_successful_worklet_from_ledger(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "runs.jsonl"
+            with open_ledger(path) as fd:
+                append_record(fd, {"outcome": "SUCCESS", "actions": [], "worklet": "count-tickets"})
+            successful_worklets = []
+            read_outcomes(path, {}.get, [], [], successful_worklets=successful_worklets)
+            self.assertEqual(successful_worklets, ["count-tickets"])
+
     def test_fan_out_generation_and_checked_in_manifest(self):
         directory = ROOT / "tasks"
         generated = list(generate())
@@ -252,16 +262,16 @@ class BenchTests(unittest.TestCase):
         report = json.loads(report_path.read_text())
         self.assertEqual(len(report["runs"]), 26)
         self.assertEqual(len(report["per_task"]), 5)
-        self.assertEqual({row["task"] for row in report["runs"] if row["approach"] == "wyrit-recipe"},
+        self.assertEqual({row["task"] for row in report["runs"] if row["approach"] == "wyrit-worklet"},
                          {"dependent-chain", "fan-out", "fan-out-large"})
         chain = report["per_task"]["dependent-chain"]
-        self.assertAlmostEqual(chain["ratios_vs_direct"]["wyrit-recipe"]["cost_usd"], 1.8)
+        self.assertAlmostEqual(chain["ratios_vs_direct"]["wyrit-worklet"]["cost_usd"], 1.8)
         direct_time = chain["approaches"]["direct"]["metrics"]["wall_seconds"]["mean"]
-        for approach in ("wyrit", "wyrit-recipe"):
+        for approach in ("wyrit", "wyrit-worklet"):
             approach_time = chain["approaches"][approach]["metrics"]["wall_seconds"]["mean"]
             self.assertAlmostEqual(chain["ratios_vs_direct"][approach]["wall_seconds"],
                                    approach_time / direct_time)
-        self.assertIsNone(report["per_task"]["mismatches"]["ratios_vs_direct"]["wyrit-recipe"]["cost_usd"])
+        self.assertIsNone(report["per_task"]["mismatches"]["ratios_vs_direct"]["wyrit-worklet"]["cost_usd"])
         overall = report["overall"]
         self.assertIn("input_tokens", overall["wyrit_losses"])
         self.assertEqual(overall["wyrit_minus_direct"]["input_tokens"], 20)
@@ -269,8 +279,8 @@ class BenchTests(unittest.TestCase):
         markdown = report_path.with_suffix(".md").read_text()
         self.assertIn("## failure-and-denial", markdown)
         self.assertIn("Wyrit trails on", markdown)
-        self.assertIn("Wyrit-recipe mean", markdown)
-        self.assertIn("| wyrit-recipe | 1.800× |", markdown)
+        self.assertIn("Wyrit-worklet mean", markdown)
+        self.assertIn("| wyrit-worklet | 1.800× |", markdown)
 
     def test_api_errors_keep_measured_usage_and_write_reports(self):
         def model(**request):

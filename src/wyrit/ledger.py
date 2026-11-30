@@ -29,6 +29,10 @@ def open_ledger(path):
 
 
 def append_record(fd, record):
+    # Keep the existing field name in the on-disk format.
+    if "worklet" in record:
+        record = dict(record)
+        record["recipe"] = record.pop("worklet")
     remaining = memoryview(json.dumps(record, separators=(",", ":")).encode() + b"\n")
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:
@@ -46,6 +50,20 @@ def append_record(fd, record):
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+def normalize_record(record):
+    """Expose current terminology when reading older ledger records."""
+    if "recipe" in record:
+        record.setdefault("worklet", record.pop("recipe"))
+    if record.get("reason") == "RECIPE_UNDECLARED":
+        record["reason"] = "WORKLET_UNDECLARED"
+    actions = record.get("actions")
+    if isinstance(actions, list):
+        for action in actions:
+            if isinstance(action, dict) and action.get("reason") == "RECIPE_UNDECLARED":
+                action["reason"] = "WORKLET_UNDECLARED"
+    return record
+
+
 def read_ledger(path=None):
     """Yield records in append order. An absent ledger contains no records."""
     try:
@@ -59,4 +77,5 @@ def read_ledger(path=None):
         finally:
             fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
         while stream.tell() < end:
-            yield json.loads(stream.readline(end - stream.tell()))
+            record = json.loads(stream.readline(end - stream.tell()))
+            yield normalize_record(record) if isinstance(record, dict) else record

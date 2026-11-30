@@ -53,7 +53,7 @@ class _RunCancelled(Exception):
 
 def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None,
                    cancel_event=None, budgets=None, ledger_path=None, tracks_send=False, _capture=None,
-                   recipe=None, arguments=None, ledger_sink=None, context_id=None,
+                   worklet=None, arguments=None, ledger_sink=None, context_id=None,
                    local_echo=True, isolate_dispatch=False):
     """Run an async function body once, with optional cancellation via threading.Event."""
     if not isinstance(source, str):
@@ -85,7 +85,7 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
         try:
             slots = BoundedSemaphore(_MAX_DISPATCH_THREADS) if isolate_dispatch else _DISPATCH_SLOTS
             result = _run(source, run_id, authorization, dispatch, cancel_event,
-                          budgets, audit, actions, call_timeouts, tracks_send, recipe, arguments,
+                          budgets, audit, actions, call_timeouts, tracks_send, worklet, arguments,
                           local_echo, slots)
         except Exception:
             result = RunResult("FAILED", reason="Unexpected runtime failure")
@@ -103,7 +103,7 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
         record = {
             "run_id": run_id,
             **reference,
-            **(recipe or {}),
+            **(worklet or {}),
             "started_at": started,
             "ended_at": ended,
             "outcome": result.status,
@@ -163,7 +163,7 @@ class _BudgetState:
 
 
 def _run(source, run_id, authorization, dispatch, cancel_event, budgets, audit, actions,
-         call_timeouts, tracks_send, recipe, arguments, local_echo, slots):
+         call_timeouts, tracks_send, worklet, arguments, local_echo, slots):
     if not isinstance(authorization, RunAuthorization) or authorization.run_id != run_id:
         return RunResult("FAILED", reason="Invalid run authorization")
     if len(source) > MESSAGE_BYTES:
@@ -262,11 +262,11 @@ def _run(source, run_id, authorization, dispatch, cancel_event, budgets, audit, 
     protocol = InvocationProtocol(
         run_id, authorization, dispatch=invoke if dispatch is not None else None,
         admit_call=budget.admit_call, audit=audit,
-        recipe=recipe is not None, local_echo=local_echo,
+        worklet=worklet is not None, local_echo=local_echo,
     )
     initial = encode(protocol.envelope(
         "start", source=source, messageBytes=MESSAGE_BYTES,
-        **({"arguments": arguments} if recipe is not None else {}),
+        **({"arguments": arguments} if worklet is not None else {}),
     ))
     if len(initial) > MESSAGE_BYTES:
         return RunResult("FAILED", reason="Source message too large")

@@ -78,13 +78,13 @@ main a { color: var(--accent); }
 #run-filters a { padding: .38rem .55rem; }
 .run-row { border-bottom: 1px solid var(--line); padding: .5rem .3rem; }
 .run-row[open] { background: var(--panel); }
-#recipes section + section { margin-top: 1.75rem; }
-#recipes h2 { margin-bottom: .6rem; }
-.recipe-row h3 { margin-top: .9rem; }
-.recipe-row { border-bottom: 1px solid var(--line); padding: .6rem .3rem; }
-.recipe-row[open] { background: var(--panel); }
-.recipe-fields { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .9rem; width: calc(100% - 1.5rem); }
-.recipe-fields .wide { flex-basis: 100%; overflow-wrap: anywhere; }
+#worklets section + section { margin-top: 1.75rem; }
+#worklets h2 { margin-bottom: .6rem; }
+.worklet-row h3 { margin-top: .9rem; }
+.worklet-row { border-bottom: 1px solid var(--line); padding: .6rem .3rem; }
+.worklet-row[open] { background: var(--panel); }
+.worklet-fields { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .9rem; width: calc(100% - 1.5rem); }
+.worklet-fields .wide { flex-basis: 100%; overflow-wrap: anywhere; }
 .write-badge { color: var(--warn); border: 1px solid currentColor; border-radius: 3px; padding: 0 .35rem; }
 .run-row > summary { white-space: nowrap; }
 .run-fields { display: inline-grid; width: calc(100% - 1.8rem); vertical-align: middle; gap: .65rem;

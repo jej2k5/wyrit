@@ -18,7 +18,7 @@
     <a href="/mcpxy" data-target="mcpxy">MCPxy</a>
     <div class="section-label">Control</div>
     <a href="/capabilities" data-target="capabilities">Capabilities and policy</a>
-    <a href="/recipes" data-target="recipes">Recipes</a>
+    <a href="/worklets" data-target="worklets">Worklets</a>
     <div class="section-label">Watch</div>
     <a href="/runs" data-target="monitor">Runs</a>
   </nav>
@@ -58,7 +58,7 @@
       tool, time and proxy credential identity. Verify the write was blocked and the test upstream
       was unchanged. Keep header values out of your notes.</p>
   </section>
-  <section id="recipes" hidden></section>
+  <section id="worklets" hidden></section>
   <section id="servers" hidden>
     <div class="toolbar"><h2>Downstream servers</h2><button class="primary" id="add" type="button">Add server</button></div>
     <div id="server-list"></div>
@@ -118,7 +118,7 @@
       </label>
       <label>Server name<input name="server" autocomplete="off"></label>
       <label>Capability ID<input name="capability" autocomplete="off"></label>
-      <label>Recipe name<input name="recipe" autocomplete="off"></label>
+      <label>Worklet name<input name="worklet" autocomplete="off"></label>
       <label>Search run IDs<input name="q" type="search" autocomplete="off"></label>
       <label>Run period
         <select name="period">
@@ -131,7 +131,7 @@
         <select name="scope">
           <option value="">All runs</option>
           <option value="connected">Connected servers</option>
-          <option value="review">Recipes awaiting review</option>
+          <option value="review">Worklets awaiting review</option>
         </select>
       </label>
       <button type="submit">Apply filters</button>

@@ -28,7 +28,7 @@ from .host_config import ConfigError, ServerConfig, load_config, validate_config
 from .invocation import CallError
 from .ledger import append_record, default_ledger_path, open_ledger
 from .mcp_adapter import MCPAdapter, _contains_secret
-from .recipes import Recipes
+from .worklets import Worklets
 
 
 _credential_session = ContextVar("wyrit_credential_session", default=False)
@@ -253,13 +253,13 @@ class ConfiguredHost:
         self._reload_lock = Lock()
         self._servers = {}
         self._credentials = Credentials()
-        self._recipe_write_lock = Lock()
+        self._worklet_write_lock = Lock()
         self._env_secrets = frozenset()
         self._closed = False
         self._budgets = RunBudgets()
         self._ledger_path = None
         self._capture_paths = set()
-        self._recipes = Recipes()
+        self._worklets = Worklets()
         self.monitor_id = uuid4().hex
         self.health_record_error = False
 
@@ -432,8 +432,8 @@ class ConfiguredHost:
                     new[server.name] = slot if reusable else _Server(server, credentials)
                 self._servers = new
                 self._env_secrets = config.secrets
-                if self._recipes.directory != config.recipes_path:
-                    self._recipes = Recipes(config.recipes_path)
+                if self._worklets.directory != config.worklets_path:
+                    self._worklets = Worklets(config.worklets_path)
                 self._budgets = config.budgets()
                 moved = self._ledger_path != config.ledger_path
                 for name, slot in old.items():
@@ -455,7 +455,7 @@ class ConfiguredHost:
                     ready.append(started)
             for started in ready:
                 self._portal.call(started.wait)
-            self.recipes()
+            self.worklets()
 
     def credential_users(self, kind, name):
         with self._lock:
@@ -548,37 +548,37 @@ class ConfiguredHost:
             return tuple(catalog)
 
     @property
-    def recipes_enabled(self):
+    def worklets_enabled(self):
         with self._lock:
-            return self._recipes.directory is not None
+            return self._worklets.directory is not None
 
     @staticmethod
-    def _recipe_capabilities(routes, allowed=None):
+    def _worklet_capabilities(routes, allowed=None):
         return {key: route[0] for key, route in routes.items()
                 if allowed is None or key in allowed}
 
-    def recipes(self, allowed=None, *, details=False):
+    def worklets(self, allowed=None, *, details=False):
         with self._lock:
-            capabilities = self._recipe_capabilities(self._routes(), allowed)
-            return self._recipes.entries(capabilities, self._secrets, details=details)
+            capabilities = self._worklet_capabilities(self._routes(), allowed)
+            return self._worklets.entries(capabilities, self._secrets, details=details)
 
-    def propose_recipe(self, name, description, input_schema, source, allowed, *,
+    def propose_worklet(self, name, description, input_schema, source, allowed, *,
                        proposed_by="Unknown proposer", source_run=None):
-        with self._recipe_write_lock:
+        with self._worklet_write_lock:
             with self._lock:
-                recipes = self._recipes
-                capabilities = self._recipe_capabilities(self._routes(), allowed)
+                worklets = self._worklets
+                capabilities = self._worklet_capabilities(self._routes(), allowed)
                 secrets = self._secrets
-            return recipes.propose(name, description, input_schema, source, capabilities, secrets,
+            return worklets.propose(name, description, input_schema, source, capabilities, secrets,
                                    proposed_by=proposed_by, source_run=source_run)
 
-    def change_recipe(self, action, name, revision, operator, console_secrets):
-        with self._recipe_write_lock:
+    def change_worklet(self, action, name, revision, operator, console_secrets):
+        with self._worklet_write_lock:
             with self._lock:
-                recipes = self._recipes
-                capabilities = self._recipe_capabilities(self._routes())
+                worklets = self._worklets
+                capabilities = self._worklet_capabilities(self._routes())
                 secrets = self._secrets | console_secrets
-            recipes.change(action, name, revision, operator, capabilities, secrets)
+            worklets.change(action, name, revision, operator, capabilities, secrets)
 
     @property
     def ids(self):
@@ -615,22 +615,22 @@ class ConfiguredHost:
         return dispatch(capability_id, args, deadline=deadline)
 
     def bind_run(self, *, include_settings=False, capture_run=None,
-                 recipe_name=None, allowed=None):
+                 worklet_name=None, allowed=None):
         """Pin a run to the capabilities and connections present at admission."""
         with self._lock:
             routes = self._routes()
             budgets, ledger_path = self._budgets, self._ledger_path
             secrets = self._secrets
-            if recipe_name is not None:
-                capabilities = self._recipe_capabilities(routes, allowed)
-                recipe = self._recipes.get(recipe_name, capabilities, secrets)
-                if recipe is None:
-                    raise ConfigError("Recipe does not exist.")
-                if recipe["state"] != "runnable":
-                    reason = recipe["reason"] or "Approval is required."
-                    raise ConfigError(f"Recipe is {recipe['state']}. {reason}")
+            if worklet_name is not None:
+                capabilities = self._worklet_capabilities(routes, allowed)
+                worklet = self._worklets.get(worklet_name, capabilities, secrets)
+                if worklet is None:
+                    raise ConfigError("Worklet does not exist.")
+                if worklet["state"] != "runnable":
+                    reason = worklet["reason"] or "Approval is required."
+                    raise ConfigError(f"Worklet is {worklet['state']}. {reason}")
                 if capture_run is not None:
-                    capture_run.source = recipe["source"]
+                    capture_run.source = worklet["source"]
             if capture_run is not None:
                 capture_run.routes = {
                     name: (slot.config.name, slot.config.namespace)
@@ -669,8 +669,8 @@ class ConfiguredHost:
                 capture_run.completed(captured, result)
             return result
 
-        if recipe_name is not None:
-            return tuple(recipe['capabilities']), dispatch, budgets, ledger_path, recipe
+        if worklet_name is not None:
+            return tuple(worklet['capabilities']), dispatch, budgets, ledger_path, worklet
         if include_settings:
             return tuple(routes), dispatch, budgets, ledger_path
         return tuple(routes), dispatch

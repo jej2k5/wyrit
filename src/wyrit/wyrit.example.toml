@@ -1,7 +1,7 @@
 # Copy to wyrit.toml and uncomment the servers you trust.
 # ledger_path = "runs.jsonl"
 # Relative paths are resolved against this file.
-# recipes_path = "recipes"
+# worklets_path = "worklets"
 [limits]
 run_deadline = 10.0       # Seconds, including runtime startup
 call_timeout = 5.0        # Seconds per capability call

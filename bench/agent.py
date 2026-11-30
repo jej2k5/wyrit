@@ -13,6 +13,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from src.wyrit.capabilities import CapabilityRegistry
 from src.wyrit.configured_host import configured_host
+from src.wyrit.ledger import normalize_record
 from src.wyrit.mcp_adapter import MCPAdapter
 from src.wyrit.mcp_server import create_server
 
@@ -20,7 +21,7 @@ from .setup import mcp_config
 from .tasks import canonical, check, downstream_server
 
 
-APPROACHES = ("direct", "wyrit", "wyrit-recipe")
+APPROACHES = ("direct", "wyrit", "wyrit-worklet")
 JSON_INSTRUCTION = "\nReturn only the requested JSON value."
 SYSTEM = {
     "direct": "Use the supplied MCP tools to complete the task.",
@@ -31,8 +32,8 @@ SYSTEM = {
         "Catch individual tool errors if you need to continue after a failure."
     ),
 }
-SYSTEM["wyrit-recipe"] = (
-    SYSTEM["wyrit"] + " When a matching reviewed recipe appears in the execute catalog, use run_recipe."
+SYSTEM["wyrit-worklet"] = (
+    SYSTEM["wyrit"] + " When a matching reviewed worklet appears in the execute catalog, use run_worklet."
     + JSON_INSTRUCTION
 )
 
@@ -50,7 +51,7 @@ def error_row(error, elapsed):
     }
 
 
-def read_outcomes(path, tool_names, execution_statuses, outcomes, *, successful_recipes=None):
+def read_outcomes(path, tool_names, execution_statuses, outcomes, *, successful_worklets=None):
     try:
         stream = path.open(encoding="utf-8")
     except FileNotFoundError:
@@ -60,6 +61,9 @@ def read_outcomes(path, tool_names, execution_statuses, outcomes, *, successful_
         for line_number, line in enumerate(stream, 1):
             try:
                 run = json.loads(line)
+                if not isinstance(run, dict):
+                    raise ValueError
+                run = normalize_record(run)
                 if not isinstance(run["outcome"], str) or not isinstance(run["actions"], list):
                     raise ValueError
                 actions = []
@@ -74,8 +78,8 @@ def read_outcomes(path, tool_names, execution_statuses, outcomes, *, successful_
                 continue
             execution_statuses.append(run["outcome"])
             outcomes.extend(actions)
-            if successful_recipes is not None and run["outcome"] == "SUCCESS":
-                successful_recipes.append(run.get("recipe"))
+            if successful_worklets is not None and run["outcome"] == "SUCCESS":
+                successful_worklets.append(run.get("worklet"))
     if malformed:
         raise ValueError(f"Malformed runs.jsonl at line {malformed[0]} ({len(malformed)} invalid records)")
 
@@ -106,7 +110,7 @@ def _run_agent(task, approach, model, settings):
             if approach == "direct":
                 outcomes.append(outcome)
 
-        if approach == "wyrit-recipe":
+        if approach == "wyrit-worklet":
             tool_names = {f"bench.{name}": name for name in task["tools"]}
         else:
             downstream = connect(downstream_server(task, record, deny_writes_at_entry=approach == "direct"))
@@ -134,7 +138,7 @@ def _run_agent(task, approach, model, settings):
         else:
             directory = Path(stack.enter_context(TemporaryDirectory()))
             ledger = directory / "runs.jsonl"
-            if approach == "wyrit-recipe":
+            if approach == "wyrit-worklet":
                 mcp_config(directory, task, approach)
                 host = stack.enter_context(configured_host(directory / "wyrit.toml"))
                 server = create_server(host, allowed_capability_ids=tool_names)
@@ -161,17 +165,17 @@ def _run_agent(task, approach, model, settings):
                             result = json.loads(blocks[0]["text"])
                         except (ValueError, RecursionError):
                             pass
-                if name in {"execute", "run_recipe"}:
+                if name in {"execute", "run_worklet"}:
                     execution_statuses.append(result.get("status") if isinstance(result, dict)
                                               else "MCP_ERROR")
                 return result, response.isError
 
         metrics = run_loop(task["prompt"], approach, model, settings, tools, invoke)
-        successful_recipes = []
+        successful_worklets = []
         if approach != "direct":
             try:
-                read_outcomes(ledger, tool_names.get, [], outcomes, successful_recipes=successful_recipes)
-                if approach == "wyrit-recipe":
+                read_outcomes(ledger, tool_names.get, [], outcomes, successful_worklets=successful_worklets)
+                if approach == "wyrit-worklet":
                     request_log = directory / "requests.jsonl"
                     if request_log.exists():
                         with request_log.open(encoding="utf-8") as stream:
@@ -184,8 +188,8 @@ def _run_agent(task, approach, model, settings):
                 metrics.update(details)
         answer = metrics.pop("answer")
         correct = metrics["stop_reason"] == "end_turn" and check_answer(task, answer, requests, outcomes)
-        if approach == "wyrit-recipe":
-            correct = correct and task["recipe"]["name"] in successful_recipes
+        if approach == "wyrit-worklet":
+            correct = correct and task["worklet"]["name"] in successful_worklets
         return {**metrics, "downstream_calls": len(requests), "correct": correct,
                 "execution_statuses": execution_statuses, "tool_outcomes": outcomes}
 
@@ -203,7 +207,7 @@ def check_answer(task, answer, requests, outcomes):
 
 
 def run_loop(prompt, approach, model, settings, tools, invoke):
-    messages = [{"role": "user", "content": prompt if approach == "wyrit-recipe"
+    messages = [{"role": "user", "content": prompt if approach == "wyrit-worklet"
                  else prompt + JSON_INSTRUCTION}]
     input_tokens = output_tokens = tool_calls = 0
     answer = ""

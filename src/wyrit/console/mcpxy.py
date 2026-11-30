@@ -134,7 +134,7 @@ class MCPxyPage:
 
 class LiveCheck:
     def __init__(self, config, pairing, secrets):
-        self.config = replace(config, recipes_path=None)
+        self.config = replace(config, worklets_path=None)
         self.server = next(server for server in config.servers if server.name == SERVER)
         self.secrets = secrets
         self.observed = []

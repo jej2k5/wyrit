@@ -78,14 +78,14 @@ class ActionRecord:
 
 class InvocationProtocol:
     def __init__(self, run_id, authorization, *, dispatch=None, deadline=None, admit_call=None,
-                 audit=None, recipe=False, local_echo=True):
+                 audit=None, worklet=False, local_echo=True):
         self.run_id = run_id
         self.authorization = authorization
         self.dispatch = dispatch
         self.deadline = deadline
         self.admit_call = admit_call
         self.audit = audit
-        self.recipe = recipe
+        self.worklet = worklet
         self.local_echo = local_echo
         self.next_call_id = 1
         self._actions = {}
@@ -134,10 +134,10 @@ class InvocationProtocol:
             elif call_id > MAX_CALLS:
                 raise ValueError("Invalid call ID")
             self.next_call_id += 1
-            if self.recipe and not allowed:
-                reason = "RECIPE_UNDECLARED"
+            if self.worklet and not allowed:
+                reason = "WORKLET_UNDECLARED"
                 return self.envelope("call_error", call_id=call_id, code=reason)
-            local_echo = self.local_echo and capability == ECHO_CAPABILITY and not self.recipe
+            local_echo = self.local_echo and capability == ECHO_CAPABILITY and not self.worklet
             if not allowed or (not local_echo and self.dispatch is None):
                 return self.envelope("call_error", call_id=call_id, code="DENIED",
                                      reason="NOT_AUTHORIZED")

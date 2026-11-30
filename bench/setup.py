@@ -1,4 +1,4 @@
-"""Set up local MCP servers and reviewed fixture recipes."""
+"""Set up local MCP servers and reviewed fixture worklets."""
 
 import json
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from src.wyrit.capabilities import Capability
-from src.wyrit.recipes import Recipes
+from src.wyrit.worklets import Worklets
 
 from .tasks import EMPTY_INPUT_SCHEMA, canonical
 
@@ -23,8 +23,8 @@ def server_env():
     return env
 
 
-def approve_fixture_recipe(directory, task):
-    definition = task["recipe"]
+def approve_fixture_worklet(directory, task):
+    definition = task["worklet"]
     capabilities = {}
     for name, tool in task["tools"].items():
         capability = Capability(
@@ -32,11 +32,11 @@ def approve_fixture_recipe(directory, task):
             True, classification="write" if tool.get("write", False) else "read",
         )
         capabilities[capability.id] = capability
-    recipes = Recipes(directory)
-    recipes.propose(**definition, capabilities=capabilities, secrets=())
+    worklets = Worklets(directory)
+    worklets.propose(**definition, capabilities=capabilities, secrets=())
     name = definition["name"]
-    pending = recipes.get(name, capabilities, ())
-    recipes.change("approve", name, pending["revision"], "benchmark fixture", capabilities, ())
+    pending = worklets.get(name, capabilities, ())
+    worklets.change("approve", name, pending["revision"], "benchmark fixture", capabilities, ())
 
 
 def mcp_config(directory, task, approach):
@@ -48,12 +48,12 @@ def mcp_config(directory, task, approach):
         servers = {"bench": {"command": sys.executable, "args": [*downstream, "--direct"]}}
     else:
         config = directory / "wyrit.toml"
-        recipe_setting = ""
-        if approach == "wyrit-recipe":
-            approve_fixture_recipe(directory / "recipes", task)
-            recipe_setting = "recipes_path = \"recipes\"\n"
+        worklet_setting = ""
+        if approach == "wyrit-worklet":
+            approve_fixture_worklet(directory / "worklets", task)
+            worklet_setting = "worklets_path = \"worklets\"\n"
         config.write_text(
-            f'{recipe_setting}'
+            f'{worklet_setting}'
             'ledger_path = "runs.jsonl"\n[servers.bench]\ntransport = "stdio"\n'
             'namespace = "bench"\nexpose = "all"\ndeny_writes = true\n'
             f'command = {json.dumps(sys.executable, ensure_ascii=False)}\n'

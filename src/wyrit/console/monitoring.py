@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from ..capture import sidecar
+from ..ledger import normalize_record
 
 
 WINDOWS = {"hour": 3600, "day": 86400, "week": 604800}
@@ -48,7 +49,7 @@ class _Segment:
             except (ValueError, RecursionError):
                 continue
             if isinstance(record, dict):
-                yield self.line, record
+                yield self.line, normalize_record(record)
 
 
 class LedgerTail:
@@ -251,9 +252,9 @@ def matching_runs(rows, filters, now):
             continue
         if search and search not in run["run_id"].casefold():
             continue
-        if filters.get("recipe") and run.get("recipe") != filters["recipe"]:
+        if filters.get("worklet") and run.get("worklet") != filters["worklet"]:
             continue
-        if "recipes" in filters and run.get("recipe") not in filters["recipes"]:
+        if "worklets" in filters and run.get("worklet") not in filters["worklets"]:
             continue
         if servers is not None and not any(action_server(action) in servers for action in actions):
             continue

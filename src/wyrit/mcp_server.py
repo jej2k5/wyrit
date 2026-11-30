@@ -12,7 +12,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from .capabilities import Capability, CapabilityRegistry
 from .capture import RunCapture
-from .catalog import _EXECUTE_DESCRIPTION, _execute_description, _recipe_class, _recipe_description
+from .catalog import _EXECUTE_DESCRIPTION, _execute_description, _worklet_class, _worklet_description
 from .configured_host import ConfiguredHost, configured_host
 from .host_config import ConfigError, load_config
 from .embed import Host, RunContext, _RunBinding
@@ -40,15 +40,15 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
         return (visible.resolve(name) for name in visible.ids)
 
     class ProxyHost(Host):
-        async def _bind_run(self, context, run_id, source, recipe_name):
+        async def _bind_run(self, context, run_id, source, worklet_name):
             if not live:
                 return _RunBinding(allowed, dispatch_read if dispatch is not None else None,
                                    budgets, ledger_path=ledger_path)
 
             capture = RunCapture(run_id, source)
-            if recipe_name is not None:
-                ids, route, limits, path, recipe = await to_thread.run_sync(
-                    lambda: registry.bind_run(capture_run=capture, recipe_name=recipe_name,
+            if worklet_name is not None:
+                ids, route, limits, path, worklet = await to_thread.run_sync(
+                    lambda: registry.bind_run(capture_run=capture, worklet_name=worklet_name,
                                               allowed=allowed),
                 )
             else:
@@ -56,9 +56,9 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
                     include_settings=True, capture_run=capture,
                 )
                 ids = ids if allowed is None else allowed.intersection(ids)
-                recipe = None
+                worklet = None
             return _RunBinding(ids, route, limits, ledger_path=path, tracks_send=True,
-                               capture=capture, recipe=recipe)
+                               capture=capture, worklet=worklet)
 
     # Configured transports mark the send boundary at downstream admission.
     host = ProxyHost(catalog_provider=catalog_provider)
@@ -72,15 +72,15 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
             finally:
                 tasks.cancel_scope.cancel()
 
-    def runnable_recipes():
-        return [recipe for recipe in registry.recipes(allowed) if recipe["state"] == "runnable"]
+    def runnable_worklets():
+        return [worklet for worklet in registry.worklets(allowed) if worklet["state"] == "runnable"]
 
     def tool_catalog():
         catalog = registry.catalog(allowed)
-        description = _recipe_description(
-            _execute_description(cap for cap, _ in catalog), runnable_recipes(),
+        description = _worklet_description(
+            _execute_description(cap for cap, _ in catalog), runnable_worklets(),
         )
-        return catalog, description, registry.recipes_enabled
+        return catalog, description, registry.worklets_enabled
 
     async def watch_catalog(session, previous):
         while True:
@@ -107,9 +107,9 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
                     if not state["watching"]:
                         state["watching"] = True
                         state["tasks"].start_soon(watch_catalog, context.session, snapshot)
-                _, description, recipes_enabled = snapshot
-                if not recipes_enabled:
-                    tools = [tool for tool in tools if tool.name not in {"run_recipe", "propose_recipe"}]
+                _, description, worklets_enabled = snapshot
+                if not worklets_enabled:
+                    tools = [tool for tool in tools if tool.name not in {"run_worklet", "propose_worklet"}]
                 for tool in tools:
                     if tool.name == "execute":
                         tool.description = description
@@ -141,14 +141,14 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
         ]}
         if live:
             terms = query.casefold().split()
-            recipes = await to_thread.run_sync(runnable_recipes)
-            for recipe in [item for item in recipes if terms and all(
+            worklets = await to_thread.run_sync(runnable_worklets)
+            for worklet in [item for item in worklets if terms and all(
                 term in (item["name"] + " " + item["description"]).casefold() for term in terms
             )][:5]:
                 response["matches"].append({
-                    "id": recipe["name"], "name": recipe["name"], "kind": "recipe",
-                    "description": recipe["description"], "classification": _recipe_class(recipe),
-                    "input_schema": recipe["input_schema"], "tool": "run_recipe",
+                    "id": worklet["name"], "name": worklet["name"], "kind": "worklet",
+                    "description": worklet["description"], "classification": _worklet_class(worklet),
+                    "input_schema": worklet["input_schema"], "tool": "run_worklet",
                 })
         if unavailable:
             response["unavailable"] = unavailable
@@ -161,26 +161,26 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
 
     if live:
         @server.tool()
-        async def propose_recipe(name: str, description: str, input_schema: dict[str, Any],
-                                 source: str, ctx: Context) -> dict[str, Any]:
-            """Save a new pending recipe for operator review."""
+        async def propose_worklet(name: str, description: str, input_schema: dict[str, Any],
+                                  source: str, ctx: Context) -> dict[str, Any]:
+            """Save a new pending worklet for operator review."""
             try:
                 params = ctx.session.client_params
                 proposer = params.clientInfo.name if params is not None else "MCP client"
                 return await to_thread.run_sync(
-                    lambda: registry.propose_recipe(name, description, input_schema, source, allowed,
-                                                    proposed_by=proposer),
+                    lambda: registry.propose_worklet(name, description, input_schema, source, allowed,
+                                                     proposed_by=proposer),
                 )
             except ConfigError as error:
                 raise ToolError(str(error)) from None
             except OSError:
-                raise ToolError("Could not save recipe.") from None
+                raise ToolError("Could not save worklet.") from None
 
         @server.tool()
-        async def run_recipe(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-            """Run an approved recipe with validated arguments. Undeclared calls fail with RECIPE_UNDECLARED."""
+        async def run_worklet(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            """Run an approved worklet with validated arguments. Undeclared calls fail with WORKLET_UNDECLARED."""
             try:
-                return await host.run_recipe(name, arguments, proxy_context)
+                return await host.run_worklet(name, arguments, proxy_context)
             except ConfigError as error:
                 raise ToolError(str(error)) from None
 

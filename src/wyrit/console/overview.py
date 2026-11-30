@@ -1,6 +1,6 @@
 """Read-only Overview projection of the records used by Runs."""
 
-from ..recipes import REVIEW_STATES
+from ..worklets import REVIEW_STATES
 from .monitoring import active_health, run_period_start, write_denied
 
 
@@ -21,9 +21,9 @@ def overview(monitor, host, config, *, now):
         if status == "down":
             attention.append({"kind": "server", "name": server.name, "refs": [row["ref"]]})
 
-    recipes = [recipe for recipe in host.recipes() if recipe["state"] in REVIEW_STATES]
-    attention.extend({"kind": "recipe", "name": recipe["name"], "state": recipe["state"]}
-                     for recipe in recipes)
+    worklets = [worklet for worklet in host.worklets() if worklet["state"] in REVIEW_STATES]
+    attention.extend({"kind": "worklet", "name": worklet["name"], "state": worklet["state"]}
+                     for worklet in worklets)
     runs = [row for row in monitor.runs.poll() if row["record"]["ended_at"] <= now]
     count = succeeded = writes = 0
     denial_refs, failure_refs, unknown_refs = [], [], []
@@ -59,6 +59,6 @@ def overview(monitor, host, config, *, now):
         "headlines": {
             "connected": sum(server["health"] == "connected" for server in servers),
             "total": len(servers), "runs": count, "success_rate": succeeded / count if count else None,
-            "writes_denied": writes, "recipes_waiting": len(recipes),
+            "writes_denied": writes, "worklets_waiting": len(worklets),
         },
     }

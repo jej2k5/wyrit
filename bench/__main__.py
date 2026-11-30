@@ -85,7 +85,7 @@ def run_suite(tasks, plan, repetitions, model, env):
             # Alternate the order across repetitions to reduce order effects.
             approaches = APPROACHES if repetition % 2 else APPROACHES[::-1]
             for approach in approaches:
-                if approach == "wyrit-recipe" and "recipe" not in task:
+                if approach == "wyrit-worklet" and "worklet" not in task:
                     continue
                 if plan["driver"] == "api":
                     row = run_agent(task, approach, model, settings)

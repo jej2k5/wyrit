@@ -34,7 +34,7 @@
     {"tool": "project-detail", "arguments": {"detail_key": "rk-711"}}
   ],
   "expected": {"project_count": 2, "billable_minutes": 213},
-  "recipe": {
+  "worklet": {
     "name": "summarize-active-north-projects",
     "description": "Count active projects in the north region and sum their billable minutes.",
     "input_schema": {"type": "object", "additionalProperties": false},

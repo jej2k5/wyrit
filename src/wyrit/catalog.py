@@ -76,17 +76,17 @@ def _brief(text, limit=256):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _recipe_description(description, recipes):
-    if not recipes:
+def _worklet_description(description, worklets):
+    if not worklets:
         return description
-    heading = "\n\nRecipes (* required):"
-    overflow = "\nUse search to discover more recipes."
+    heading = "\n\nWorklets (* required):"
+    overflow = "\nUse search to discover more worklets."
     lines = [
-        f"\n{recipe['name']} [{_recipe_class(recipe)}] ({_brief(_signature(recipe['input_schema']))}) "
-        f"— {_brief(' '.join(recipe['description'].split()))}"
-        for recipe in recipes
+        f"\n{worklet['name']} [{_worklet_class(worklet)}] ({_brief(_signature(worklet['input_schema']))}) "
+        f"— {_brief(' '.join(worklet['description'].split()))}"
+        for worklet in worklets
     ]
-    # Reserve space for recipe discovery even when the capability catalog is full.
+    # Reserve space for worklet discovery even when the capability catalog is full.
     available = min(_DESCRIPTION_BYTES * 3 // 4, _DESCRIPTION_BYTES - len((heading + overflow).encode()))
     if len(description.encode()) > available:
         description = description.encode()[:available].decode(errors="ignore").rsplit("\n", 1)[0]
@@ -98,6 +98,6 @@ def _recipe_description(description, recipes):
     return description
 
 
-def _recipe_class(recipe):
+def _worklet_class(worklet):
     return "write" if any(record["class"] == "write"
-                          for record in recipe["capabilities"].values()) else "read"
+                          for record in worklet["capabilities"].values()) else "read"

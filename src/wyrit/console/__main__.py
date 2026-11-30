@@ -21,7 +21,7 @@ from ..configured_host import configured_host
 from ..host_config import ConfigError, load_config
 from ..ledger import read_ledger
 from ..mcp_adapter import _contains_secret
-from ..recipes import REVIEW_STATES
+from ..worklets import REVIEW_STATES
 from .configuration import Configuration
 from .monitoring import Monitoring, WINDOWS, active_health, matching_runs
 from .overview import overview
@@ -29,7 +29,7 @@ from .overview import overview
 
 PAGES = {"/": "overview", "/overview": "overview", "/servers": "servers",
          "/credentials": "credentials", "/mcpxy": "mcpxy", "/capabilities": "capabilities",
-         "/policy": "policy", "/runs": "monitor", "/monitor": "monitor", "/recipes": "recipes"}
+         "/policy": "policy", "/runs": "monitor", "/monitor": "monitor", "/worklets": "worklets"}
 ASSETS = files(__package__).joinpath("assets")
 FONT = "/assets/jetbrains-mono-latin.woff2"
 MAX_BODY = 256 * 1024
@@ -83,7 +83,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def parse_request(self):
         return super().parse_request() and self.valid_host()
 
-    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None):
+    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None, *, location=None):
         if self.request_version == "HTTP/0.9":
             self.request_version = "HTTP/1.0"
         nonce = nonce or secrets.token_urlsafe(24)
@@ -96,6 +96,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("Content-Length", str(len(content)))
+        if location is not None:
+            self.send_header("Location", location)
         self.send_header("Content-Security-Policy",
                          f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
                          "font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
@@ -120,7 +122,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         page_path = self.path.partition("?")[0]
-        if page_path in PAGES:
+        if page_path == "/recipes":
+            self.reply(301, b"", location="/worklets")
+        elif page_path in PAGES:
             nonce = secrets.token_urlsafe(24)
             def asset(name):
                 return ASSETS.joinpath(name).read_text(encoding="utf-8")
@@ -139,8 +143,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             })
         elif self.path == "/api/overview":
             self.run_configuration(self.overview_state)
-        elif self.path == "/api/recipes":
-            self.run_configuration(self.recipe_state)
+        elif self.path == "/api/worklets":
+            self.run_configuration(self.worklet_state)
         elif self.path == "/api/state":
             self.run_configuration(self.server.configuration.state)
         elif self.path == "/api/credentials":
@@ -170,19 +174,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             result["attention"].append({"kind": "mcpxy"})
         return result
 
-    def recipe_state(self):
+    def worklet_state(self):
         host = self.server.configuration.host
-        recipes = host.recipes(details=True)
+        worklets = host.worklets(details=True)
         runs = defaultdict(list)
-        names = {recipe["name"] for recipe in recipes}
+        names = {worklet["name"] for worklet in worklets}
         if names:
             for row in read_ledger(host.ledger_path):
-                if row.get("type", "run") == "run" and row.get("recipe") in names:
-                    runs[row["recipe"]].append(row)
-        for recipe in recipes:
-            rows = runs[recipe["name"]]
+                if row.get("type", "run") == "run" and row.get("worklet") in names:
+                    runs[row["worklet"]].append(row)
+        for worklet in worklets:
+            rows = runs[worklet["name"]]
             durations = sorted(max(0, row["ended_at"] - row["started_at"]) for row in rows)
-            recipe["stats"] = {
+            worklet["stats"] = {
                 "runs": len(rows),
                 "success_rate": sum(row["outcome"] == "SUCCESS" for row in rows) / len(rows)
                 if rows else None,
@@ -191,7 +195,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 "last_run": max((row["ended_at"] for row in rows), default=None),
                 "average_duration": sum(durations) / len(rows) if rows else None,
             }
-        return {"recipes": recipes}
+        return {"worklets": worklets}
 
     def monitor_request(self, path, query):
         monitor = self.server.monitoring()
@@ -210,14 +214,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             source = store.sources([run_id]).get(run_id)
             return {"payloads": store.payloads(run_id, servers), "source": source,
                     "can_save": source is not None and record["record"]["outcome"] == "SUCCESS"
-                    and host.recipes_enabled}
+                    and host.worklets_enabled}
         window, = query.get("window", ["hour"])
         cursor, = query.get("after", ["0"])
         epoch, = query.get("epoch", [""])
         if window not in WINDOWS or not 0 <= int(cursor):
             raise ConfigError("Choose an hour, day or week window.")
         filters = {}
-        for key in ("outcome", "server", "capability", "recipe", "q", "period"):
+        for key in ("outcome", "server", "capability", "worklet", "q", "period"):
             value, = query.get(key, [""])
             if value:
                 filters[key] = value
@@ -242,10 +246,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 filters["servers"] = {server.name for server in config.servers if server.enabled
                                       and active.get(server.name, {}).get("record", {}).get("status") == "connected"}
         if scope == "review":
-            filters["recipes"] = {recipe["name"] for recipe in host.recipes() if recipe["state"] in REVIEW_STATES}
+            filters["worklets"] = {worklet["name"] for worklet in host.worklets() if worklet["state"] in REVIEW_STATES}
         elif scope not in ("", "connected"):
             raise ConfigError("Choose a group from the Runs page.")
-        scope_key = (sorted(filters.get("servers", filters.get("recipes", []))),
+        scope_key = (sorted(filters.get("servers", filters.get("worklets", []))),
                      sorted(filters.get("server_names", {}).items()))
         scope_revision = sha256(repr(scope_key).encode()).hexdigest()
         paused = query.get("paused") == ["1"]
@@ -307,7 +311,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if _contains_secret(proposer, configuration.secrets):
             raise ConfigError("Enter a proposer label without sensitive data.")
         source_run = {key: record[key] for key in ("outcome", "started_at", "ended_at")}
-        return configuration.host.propose_recipe(*proposal, None, proposed_by=proposer, source_run=source_run)
+        return configuration.host.propose_worklet(*proposal, None, proposed_by=proposer, source_run=source_run)
 
     def do_POST(self):
         if self.path not in {"/api/config", "/api/credentials", "/api/mcpxy"}:
@@ -345,13 +349,13 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         action = request.get("action")
         if action == "save_captured_source":
             return self.save_captured_source(request)
-        if action in {"approve_recipe", "reject_recipe", "retire_recipe", "restore_recipe",
-                      "revoke_recipe", "delete_recipe"}:
-            if action == "delete_recipe" and request.get("confirm") is not True:
+        if action in {"approve_worklet", "reject_worklet", "retire_worklet", "restore_worklet",
+                      "revoke_worklet", "delete_worklet"}:
+            if action == "delete_worklet" and request.get("confirm") is not True:
                 raise ConfigError("Confirm the deletion.")
             configuration = self.server.configuration
-            configuration.host.change_recipe(
-                action.removesuffix("_recipe"), request.get("name"), request.get("revision"),
+            configuration.host.change_worklet(
+                action.removesuffix("_worklet"), request.get("name"), request.get("revision"),
                 request.get("operator"), configuration.secrets,
             )
             return {"message": "File updated."}

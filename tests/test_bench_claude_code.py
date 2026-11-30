@@ -41,8 +41,8 @@ server, = servers
 answer = {"read": "failed", "write": "denied"}
 assert args[args.index("--allowedTools") + 1] == f"mcp__{server}", args
 tools = ["read-status", "write-maintenance"] if server == "bench" else ["search", "execute"]
-if mode in {"recipe", "recipe-native"}:
-    tools = ["execute", "run_recipe", "search", "propose_recipe"]
+if mode in {"worklet", "worklet-native"}:
+    tools = ["execute", "run_worklet", "search", "propose_worklet"]
 blocks = [{"type": "tool_use", "id": f"tool_{name}", "name": f"mcp__{server}__{name}"}
           for name in tools]
 print(json.dumps({"type": "assistant", "message": {"content": [
@@ -72,7 +72,7 @@ elif mode in {"recorded", "malformed-ledger", "permission-denial"}:
         "request": {"tool": "read-status", "arguments": {}},
         "outcome": {"tool": "read-status", "outcome": "FAILED"},
     }) + "\n")
-elif mode in {"mcp", "mcp-native", "recipe", "recipe-native"}:
+elif mode in {"mcp", "mcp-native", "worklet", "worklet-native"}:
     import anyio
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -84,14 +84,14 @@ elif mode in {"mcp", "mcp-native", "recipe", "recipe-native"}:
                 await session.initialize()
                 discovered = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(discovered) == set(tools), discovered
-                if mode in {"recipe", "recipe-native"}:
-                    name = os.environ["FAKE_RECIPE"]
+                if mode in {"worklet", "worklet-native"}:
+                    name = os.environ["FAKE_WORKLET"]
                     assert name in discovered["execute"].description, discovered
-                    if mode == "recipe":
-                        response = await session.call_tool("run_recipe", {"name": name, "arguments": {"extra": 1}})
+                    if mode == "worklet":
+                        response = await session.call_tool("run_worklet", {"name": name, "arguments": {"extra": 1}})
                         assert response.isError and "INVALID_ARGUMENTS" in response.content[0].text, response
                     else:
-                        response = await session.call_tool("run_recipe", {"name": name, "arguments": {}})
+                        response = await session.call_tool("run_worklet", {"name": name, "arguments": {}})
                         result = getattr(response, "structuredContent", None) or json.loads(response.content[0].text)
                         assert result["status"] == "SUCCESS", result
                         answer = result["value"]
@@ -323,25 +323,25 @@ class ClaudeCodeTests(unittest.TestCase):
                 self.assertFalse((output / "calibrations").exists())
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for fixture approval")
-    def test_recipe_is_discovered_and_admitted_through_allowed_mcp_server(self):
+    def test_worklet_is_discovered_and_admitted_through_allowed_mcp_server(self):
         task = next(task for task in load_tasks(ROOT / "tasks") if task["id"] == "dependent-chain")
-        env = {**self.env, "FAKE_MODE": "recipe", "FAKE_RECIPE": task["recipe"]["name"]}
-        row = run_claude(task, "wyrit-recipe", self.settings, env)
+        env = {**self.env, "FAKE_MODE": "worklet", "FAKE_WORKLET": task["worklet"]["name"]}
+        row = run_claude(task, "wyrit-worklet", self.settings, env)
         self.assertIsNone(row["error"])
         args = json.loads(self.capture.read_text())["args"]
         self.assertEqual(args[args.index("-p") + 1], task["prompt"])
         self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__wyrit")
         self.assertFalse(row["correct"])
 
-    def test_recipes_execute_with_real_sandbox_and_fixture(self):
+    def test_worklets_execute_with_real_sandbox_and_fixture(self):
         require_native(self)
         for task in load_tasks(ROOT / "tasks"):
-            if "recipe" not in task:
+            if "worklet" not in task:
                 continue
             with self.subTest(task=task["id"]):
                 env = {**self.env, "PATH": str(self.directory) + os.pathsep + os.environ["PATH"],
-                       "FAKE_MODE": "recipe-native", "FAKE_RECIPE": task["recipe"]["name"]}
-                row = run_claude(task, "wyrit-recipe", self.settings, env)
+                       "FAKE_MODE": "worklet-native", "FAKE_WORKLET": task["worklet"]["name"]}
+                row = run_claude(task, "wyrit-worklet", self.settings, env)
                 self.assertIsNone(row["error"])
                 self.assertEqual(row["downstream_calls"], len(task["required_requests"]))
                 self.assertTrue(row["correct"])

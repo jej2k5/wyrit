@@ -31,8 +31,8 @@ def digest(value):
                              ensure_ascii=True, allow_nan=False).encode()).hexdigest()
 
 
-def source_digest(recipe):
-    return digest([recipe[key] for key in ("source", "input_schema", "capabilities")])
+def source_digest(worklet):
+    return digest([worklet[key] for key in ("source", "input_schema", "capabilities")])
 
 
 def capability_record(capability):
@@ -46,12 +46,12 @@ def _content(data, name, secrets):
             or len(encode(data["source"])) >= MESSAGE_BYTES
             or not isinstance(data.get("input_schema"), dict)
             or not isinstance(data.get("capabilities"), dict)):
-        raise ValueError("Invalid recipe definition")
+        raise ValueError("Invalid worklet definition")
     data["description"].encode("utf-8")
     data["source"].encode("utf-8")
     _check_value(data)
     if contains_credential(data) or _contains_secret(data, secrets):
-        raise ValueError("Recipe contains sensitive data")
+        raise ValueError("Worklet contains sensitive data")
     _validator(data["input_schema"])
     for key, record in data["capabilities"].items():
         if (not _ID.fullmatch(key) or not isinstance(record, dict)
@@ -59,17 +59,17 @@ def _content(data, name, secrets):
                 or record["class"] not in ("read", "write")
                 or not isinstance(record["schema_digest"], str)
                 or not _DIGEST.fullmatch(record["schema_digest"])):
-            raise ValueError("Invalid recipe capability record")
+            raise ValueError("Invalid worklet capability record")
 
 
 def _read(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("Expected a regular recipe file")
+            raise ValueError("Expected a regular worklet file")
         raw = stream.read(_FILE_BYTES + 1)
     if len(raw) > _FILE_BYTES:
-        raise ValueError("Recipe file too large")
+        raise ValueError("Worklet file too large")
     return raw, json.loads(raw, object_pairs_hook=_unique_object)
 
 
@@ -94,17 +94,17 @@ def _state(data, capabilities):
         review = reviews[-1] if isinstance(reviews, list) and reviews else None
         if not isinstance(review, dict) or review.get("action") not in (
                 "approve", "reject", "retire", "restore", "revoke"):
-            return "unapproved", "Recipe review record is invalid."
+            return "unapproved", "Worklet review record is invalid."
         if review["action"] == "reject":
-            return "rejected", "The operator rejected this recipe."
+            return "rejected", "The operator rejected this worklet."
         if review["action"] == "retire":
-            return "retired", "The operator retired this recipe."
+            return "retired", "The operator retired this worklet."
         if review["action"] in {"restore", "revoke"}:
             return "pending", None
     if "approval" not in data:
         return "pending", None
     if not _approved(data):
-        return "unapproved", "Recipe content or approval changed."
+        return "unapproved", "Worklet content or approval changed."
     changes = []
     for key, record in sorted(data["capabilities"].items()):
         if key not in capabilities:
@@ -123,15 +123,15 @@ def _state(data, capabilities):
 def scan(source):
     node = shutil.which("node")
     if node is None:
-        raise ConfigError("Node.js is required to validate recipe source.")
+        raise ConfigError("Node.js is required to validate worklet source.")
     try:
         checked = subprocess.run(
             [node, "--permission", "--expose-internals", "-e",
-             Path(__file__).with_name("recipe_scan.cjs").read_text(encoding="utf-8")],
+             Path(__file__).with_name("worklet_scan.cjs").read_text(encoding="utf-8")],
             input=source, text=True, capture_output=True, timeout=3, env={}, cwd="/",
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
-        raise ConfigError("Could not validate recipe source.") from None
+        raise ConfigError("Could not validate worklet source.") from None
     if checked.returncode != 0:
         raise ConfigError('Use valid JavaScript with direct tools.call("literal-id", arguments) calls.')
     return json.loads(checked.stdout)
@@ -139,7 +139,7 @@ def scan(source):
 
 def _write(path, raw, *, new=False):
     if len(raw) > _FILE_BYTES:
-        raise ConfigError("Recipe file is too large.")
+        raise ConfigError("Worklet file is too large.")
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".wyrit-", delete=False) as stream:
         staged = Path(stream.name)
         try:
@@ -173,7 +173,7 @@ def _review_lines(raw):
     return [*_pretty(data).decode().splitlines(), "", "JavaScript", *source.split("\n")]
 
 
-class Recipes:
+class Worklets:
     """Access the configured directory under the host's admission lock."""
 
     def __init__(self, directory=None):
@@ -182,9 +182,9 @@ class Recipes:
 
     def path(self, name):
         if not isinstance(name, str) or not _NAME.fullmatch(name):
-            raise ConfigError("Use a recipe name matching [a-z][a-z0-9-]{0,63}.")
+            raise ConfigError("Use a worklet name matching [a-z][a-z0-9-]{0,63}.")
         if self.directory is None:
-            raise ConfigError("Configure recipes_path to use recipes.")
+            raise ConfigError("Configure worklets_path to use worklets.")
         return self.directory / (name + ".json")
 
     def get(self, name, capabilities, secrets):
@@ -233,13 +233,13 @@ class Recipes:
             return None
         except (OSError, ValueError, SchemaError, RecursionError):
             return {"name": name, "state": "unapproved",
-                    "reason": "Recipe file is invalid or contains sensitive data."}
+                    "reason": "Worklet file is invalid or contains sensitive data."}
 
     def propose(self, name, description, input_schema, source, capabilities, secrets, *,
                 proposed_by="Unknown proposer", source_run=None):
         path = self.path(name)
         if path.exists() or path.is_symlink():
-            raise ConfigError("A recipe file with that name already exists.")
+            raise ConfigError("A worklet file with that name already exists.")
         data = {"name": name, "description": description, "input_schema": input_schema,
                 "source": source, "capabilities": {}}
         if (not isinstance(proposed_by, str) or not proposed_by.strip()
@@ -253,7 +253,7 @@ class Recipes:
         try:
             _content(data, name, secrets)
         except (ValueError, SchemaError, RecursionError):
-            raise ConfigError("Invalid recipe source, description or input schema.") from None
+            raise ConfigError("Invalid worklet source, description or input schema.") from None
         for key in scan(source):
             if key not in capabilities:
                 raise ConfigError("A declared call targets an unavailable capability.")
@@ -262,7 +262,7 @@ class Recipes:
         try:
             _write(path, _pretty(data), new=True)
         except FileExistsError:
-            raise ConfigError("A recipe file with that name already exists.") from None
+            raise ConfigError("A worklet file with that name already exists.") from None
         return {"name": name, "state": "pending"}
 
     def change(self, action, name, revision, operator, capabilities, secrets):
@@ -270,7 +270,7 @@ class Recipes:
         raw, data = _read(path)
         _content(data, name, secrets)
         if _review_revision(raw, data, capabilities) != revision:
-            raise ConfigError("The recipe changed. Reload the page and review it again.")
+            raise ConfigError("The worklet changed. Reload the page and review it again.")
         if action == "delete":
             path.unlink()
             self.reviewed.pop(name, None)
@@ -285,7 +285,7 @@ class Recipes:
             "revoke": {"runnable", "stale", "unapproved"},
         }
         if state not in permitted.get(action, ()):
-            raise ConfigError(f"Cannot {action} a recipe in state {state}.")
+            raise ConfigError(f"Cannot {action} a worklet in state {state}.")
         if action != "revoke" or operator is not None:
             if (not isinstance(operator, str) or not operator.strip() or len(operator) > 200
                     or contains_credential(operator) or _contains_secret(operator, secrets)):
@@ -294,7 +294,7 @@ class Recipes:
         timestamp = datetime.now(timezone.utc).isoformat()
         reviews = data.get("reviews", [])
         if not isinstance(reviews, list):
-            raise ConfigError("Repair the invalid recipe review history before making changes.")
+            raise ConfigError("Repair the invalid worklet review history before making changes.")
         data["reviews"] = [*reviews, {
             "action": action, "operator": operator, "revision": revision, "at": timestamp,
         }]
@@ -312,7 +312,7 @@ class Recipes:
             data.pop("approval", None)
         current, _ = _read(path)
         if current != raw:
-            raise ConfigError("The recipe changed. Reload the page and review it again.")
+            raise ConfigError("The worklet changed. Reload the page and review it again.")
         updated = _pretty(data)
         _write(path.with_suffix(".json.bak"), raw)
         _write(path, updated)

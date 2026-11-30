@@ -46,7 +46,7 @@ async function main() {
             DENIED: "Capability call denied",
             DISPATCH_UNAVAILABLE: "Capability dispatch unavailable",
             INVALID_ARGUMENTS: "Invalid capability arguments",
-            RECIPE_UNDECLARED: "Capability is not declared in the recipe",
+            WORKLET_UNDECLARED: "Capability is not declared in the worklet",
             TOOL_ERROR: "Capability tool reported an error",
             OUTCOME_UNKNOWN: "Capability outcome unknown",
             INVALID_RESULT: "Invalid capability response",

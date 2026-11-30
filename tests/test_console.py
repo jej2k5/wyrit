@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr
 from datetime import datetime
+from hashlib import sha256
 from http.client import HTTPResponse
 from io import BytesIO, StringIO
 import json
@@ -24,8 +25,8 @@ from src.wyrit.configured_host import configured_host
 from src.wyrit.console.__main__ import ConsoleServer, config_identity
 from src.wyrit.credentials import Reference, fingerprint
 from src.wyrit.host_config import load_config
-from src.wyrit.ledger import append_record, open_ledger
-from src.wyrit.recipes import Recipes
+from src.wyrit.ledger import append_record, open_ledger, read_ledger
+from src.wyrit.worklets import Worklets
 
 from test_credentials import MemoryStore
 from test_live_sessions import FIXTURE
@@ -42,7 +43,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.server.server_address, ("127.0.0.1", 4790))
         self.server.server_port = 4790
 
-    def request(self, path, payload=None, *, host=None, token=None, method=None, origin=None):
+    def request(self, path, payload=None, *, host=None, token=None, method=None, origin=None, location=None):
         method = method or ("POST" if payload is not None else "GET")
         headers = [f"{method} {path} HTTP/1.1", f"Host: {host or '127.0.0.1:4790'}"]
         if token is not None:
@@ -66,6 +67,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertIn("style-src 'nonce-", csp)
             if response.getheader("Content-Type").startswith("application/json"):
                 self.assertNotIn(self.server.change_token.encode(), content)
+            if location is not None:
+                self.assertEqual(response.getheader("Location"), location)
             return response.status, content, csp
 
     def change(self, action, **payload):
@@ -84,7 +87,7 @@ class ConsoleTests(unittest.TestCase):
     def test_pages_and_font(self):
         pages = (("/", "overview"), ("/servers", "servers"), ("/credentials", "credentials"),
                  ("/mcpxy", "mcpxy"), ("/capabilities", "capabilities"), ("/policy", "policy"),
-                 ("/recipes", "recipes"), ("/runs", "monitor"), ("/monitor", "monitor"))
+                 ("/worklets", "worklets"), ("/runs", "monitor"), ("/monitor", "monitor"))
         for path, page in pages:
             status, content, csp = self.request(path)
             self.assertEqual(status, 200)
@@ -95,7 +98,7 @@ class ConsoleTests(unittest.TestCase):
         rail = re.search(rb'<nav aria-label="Console">(.*?)</nav>', self.request("/")[1], re.S)[1]
         self.assertEqual(re.findall(rb'href="([^"]+)"', rail),
                          [b"/", b"/servers", b"/credentials", b"/mcpxy",
-                          b"/capabilities", b"/recipes", b"/runs"])
+                          b"/capabilities", b"/worklets", b"/runs"])
         self.assertTrue(self.request("/assets/jetbrains-mono-latin.woff2")[1].startswith(b"wOF2"))
         self.assertEqual(self.request("/missing")[0], 404)
 
@@ -207,9 +210,9 @@ X-Desktop = { secret = "current" }
         change("remove", store="desktop", name="spare")
         self.assertNotIn("spare", desktop.values)
 
-    def test_overview_projects_shared_ledgers_and_recipe_store(self):
+    def test_overview_projects_shared_ledgers_and_worklet_store(self):
         self.path.write_text(
-            'recipes_path = "recipes"\nledger_path = "runs.jsonl"\n'
+            'worklets_path = "worklets"\nledger_path = "runs.jsonl"\n'
             '[servers.up]\nnamespace = "up"\nexpose = "all"\ntransport = "http"\nurl = "https://up.invalid/mcp"\n'
             '[servers.offline]\nnamespace = "offline"\nexpose = "all"\ntransport = "stdio"\ncommand = "offline-peer"\n'
             '[servers.disabled]\nnamespace = "disabled"\nexpose = "all"\ntransport = "stdio"\ncommand = "unused-peer"\nenabled = false\n',
@@ -217,10 +220,10 @@ X-Desktop = { secret = "current" }
         )
         # The projection reads config from disk. Populate host records without launching peers.
         ledger_path = self.directory / "runs.jsonl"
-        review_dir = self.directory / "recipes"
+        review_dir = self.directory / "worklets"
         review_dir.mkdir(exist_ok=True)
-        recipe_store = Recipes(review_dir)
-        recipe_store.propose("review-me", "Review this script", {"type": "object"},
+        worklet_store = Worklets(review_dir)
+        worklet_store.propose("review-me", "Review this script", {"type": "object"},
                              "return args;", {}, set())
         now = datetime(2025, 1, 15, 12).timestamp()
         with open_ledger(sidecar(ledger_path, ".health.jsonl")) as ledger:
@@ -245,12 +248,12 @@ X-Desktop = { secret = "current" }
                 (-10, "FAILED", []),
             ), 1):
                 ended = now - offset
-                recipe = {"recipe": "review-me"} if index in (1, 2) else {}
-                append_record(ledger, {"run_id": f"overview-run-{index}", **recipe,
+                worklet = {"worklet": "review-me"} if index in (1, 2) else {}
+                append_record(ledger, {"run_id": f"overview-run-{index}", **worklet,
                                        "outcome": result, "started_at": ended - 2,
                                        "ended_at": ended, "actions": actions})
         with (patch.object(self.host, "_ledger_path", ledger_path),
-              patch.object(self.host, "_recipes", recipe_store),
+              patch.object(self.host, "_worklets", worklet_store),
               patch("src.wyrit.console.__main__.time.time", return_value=now)):
             status, response, _ = self.request("/api/overview")
             for query, expected in (
@@ -261,7 +264,7 @@ X-Desktop = { secret = "current" }
                 ("period=today&outcome=WRITE_DENIED", ["r1"]),
                 ("period=hour&outcome=FAILED", ["r2"]),
                 ("period=hour&outcome=UNKNOWN", ["r1"]),
-                ("recipe=review-me", ["r1", "r2"]),
+                ("worklet=review-me", ["r1", "r2"]),
                 ("q=overview-run-1", ["r1"]),
             ):
                 with self.subTest(query=query):
@@ -272,11 +275,11 @@ X-Desktop = { secret = "current" }
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
             "connected": 1, "total": 3, "runs": 4, "success_rate": .5,
-            "writes_denied": 2, "recipes_waiting": 1,
+            "writes_denied": 2, "worklets_waiting": 1,
         })
         self.assertEqual(data["attention"], [
             {"kind": "server", "name": "offline", "refs": ["h3"]},
-            {"kind": "recipe", "name": "review-me", "state": "pending"},
+            {"kind": "worklet", "name": "review-me", "state": "pending"},
             {"kind": "writes", "refs": ["r1"]},
             {"kind": "failure", "refs": ["r2"]},
             {"kind": "unknown", "refs": ["r1"]},
@@ -298,7 +301,7 @@ X-Desktop = { secret = "current" }
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
             "connected": 0, "total": 0, "runs": 0, "success_rate": None,
-            "writes_denied": 0, "recipes_waiting": 0,
+            "writes_denied": 0, "worklets_waiting": 0,
         })
         for key in ("attention", "servers", "last_runs"):
             self.assertEqual(data[key], [])
@@ -323,8 +326,8 @@ X-Desktop = { secret = "current" }
                                    "ended_at": now - age, "actions": list(actions), **metadata})
 
         with open_ledger(ledger_path) as ledger:
-            add(ledger, "Older-Match", "SUCCESS", 86400, (success,), recipe="daily")
-            add(ledger, "Today-Match", "FAILED", 60, (denied, unknown), recipe="daily")
+            add(ledger, "Older-Match", "SUCCESS", 86400, (success,), worklet="daily")
+            add(ledger, "Today-Match", "FAILED", 60, (denied, unknown), worklet="daily")
             add(ledger, "Guest-Denial", "FAILED", 120, ({"outcome": "DENIED"},))
             for index in range(51):
                 add(ledger, f"other-{index}", "CANCELLED", index + 1)
@@ -346,12 +349,12 @@ X-Desktop = { secret = "current" }
                 ({"outcome": "SUCCESS"}, ["Older-Match"]),
                 ({"server": "alpha"}, ["Today-Match", "Older-Match"]),
                 ({"capability": "up.read"}, ["Older-Match"]),
-                ({"recipe": "daily"}, ["Today-Match", "Older-Match"]),
+                ({"worklet": "daily"}, ["Today-Match", "Older-Match"]),
                 ({"q": "-MATCH"}, ["Today-Match", "Older-Match"]),
                 ({"q": "absent"}, []),
                 ({"scope": "connected"}, []),
                 ({"scope": "review"}, []),
-                ({"recipe": "daily", "period": "today", "server": "alpha", "outcome": "FAILED",
+                ({"worklet": "daily", "period": "today", "server": "alpha", "outcome": "FAILED",
                   "capability": "up.write", "q": "today"}, ["Today-Match"]),
             ):
                 with self.subTest(filters=filters):
@@ -375,7 +378,7 @@ X-Desktop = { secret = "current" }
             "/mcpxy": "No live checks recorded.",
             "/capabilities": "No capabilities match.",
             "/policy": "No capabilities match.",
-            "/recipes": "No recipes waiting for review.",
+            "/worklets": "No worklets waiting for review.",
             "/runs": "No recorded runs.",
             "/monitor": "No recorded runs.",
         }
@@ -486,7 +489,7 @@ const context = vm.createContext({document, URLSearchParams, health: status => s
 const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
 const render = code.slice(code.indexOf("function setNavCount("), code.indexOf("let overviewSnapshot"));
 vm.runInContext(node + render, context);
-const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, recipes_waiting: 0};
+const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, worklets_waiting: 0};
 const data = {headlines, attention: [], servers: [], last_runs: []};
 context.renderOverview(data);
 assert.equal(panels.get("headlines").children.length, 4);
@@ -498,7 +501,7 @@ data.servers.push({name: "Peer", transport: "http", target: "https://peer.invali
 data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
 data.attention.push(
   {kind: "server", name: "Peer", refs: ["h1"]},
-  {kind: "recipe", name: "review-me", state: "pending"},
+  {kind: "worklet", name: "review-me", state: "pending"},
   {kind: "credential", name: "KEY_NAME", state: "Missing", servers: ["Peer", "Second peer"]},
   {kind: "mcpxy"},
   {kind: "writes", refs: ["r1"]},
@@ -521,7 +524,7 @@ const [sentence] = entries[0].children;
 assert.equal(sentence.textContent, "Peer is down.");
 assert.equal(sentence.className, undefined);
 assert.deepEqual(entries.flatMap(row => row.children.at(-1).children.map(link => link.href)), [
-  "/runs?server=Peer", "/runs?recipe=review-me", "/runs?server=Peer", "/runs?server=Second+peer",
+  "/runs?server=Peer", "/runs?worklet=review-me", "/runs?server=Peer", "/runs?server=Second+peer",
   "/runs?server=mcpxy-pairing", "/runs?period=today&outcome=WRITE_DENIED",
   "/runs?period=hour&outcome=FAILED", "/runs?period=hour&outcome=UNKNOWN",
 ]);
@@ -537,43 +540,83 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
         self.assertRegex(css, r"body\s*\{[^}]*font:[^}]*system-ui")
         self.assertIn(".mono, pre, code { font-family: var(--mono); }", css)
 
-    @unittest.skipUnless(shutil.which("node"), "Node.js required for recipe approval")
-    def test_recipe_review_mutations_and_ledger_stats(self):
-        self.path.write_text('recipes_path = "recipes"\nledger_path = "runs.jsonl"\n')
+    def test_legacy_store_and_ledger_appear_as_worklets(self):
+        self.assertEqual(self.request("/recipes", location="/worklets")[0], 301)
+        self.path.write_text('worklets_path = "recipes"\nledger_path = "runs.jsonl"\n')
+        store = self.directory / "recipes"
+        store.mkdir()
+        path = store / "existing.json"
+        source, schema, capabilities = "return args;", {"type": "object"}, {}
+        digest = sha256(json.dumps([source, schema, capabilities], sort_keys=True,
+                                   separators=(",", ":")).encode()).hexdigest()
+        approval = {"approved_by": "Reviewer", "approved_at": "2026-11-28T12:00:00+00:00",
+                    "source_digest": digest, "revision": "previous"}
+        original = json.dumps({
+            "name": "existing", "description": "An approved script", "source": source,
+            "input_schema": schema, "capabilities": capabilities, "approval": approval,
+            "reviews": [{"action": "approve", "operator": "Reviewer",
+                         "at": approval["approved_at"], "revision": approval["revision"]}],
+        }).encode()
+        path.write_bytes(original)
+        ledger = self.directory / "runs.jsonl"
+        now = time.time()
+        previous_run = (json.dumps({
+            "run_id": "previous", "recipe": "existing", "source_digest": digest,
+            "outcome": "SUCCESS", "started_at": now - 1, "ended_at": now,
+            "actions": [{"outcome": "FAILED", "reason": "RECIPE_UNDECLARED"}],
+        }) + "\n").encode()
+        ledger.write_bytes(previous_run)
+        self.assertEqual(self.change("reload")[0], 200)
+        self.assertIn(b'data-page="worklets"', self.request("/worklets")[1])
+        worklet, = json.loads(self.request("/api/worklets")[1])["worklets"]
+        self.assertEqual(worklet["state"], "runnable")
+        self.assertEqual(worklet["approval"], approval)
+        self.assertEqual(worklet["stats"]["runs"], 1)
+        status, body, _ = self.request("/api/monitor?worklet=existing")
+        self.assertEqual(status, 200)
+        self.assertIn(b'"worklet": "existing"', body)
+        record, = read_ledger(ledger)
+        self.assertEqual(record["actions"][0]["reason"], "WORKLET_UNDECLARED")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(ledger.read_bytes(), previous_run)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for worklet approval")
+    def test_worklet_review_mutations_and_ledger_stats(self):
+        self.path.write_text('worklets_path = "worklets"\nledger_path = "runs.jsonl"\n')
         self.assertEqual(self.change("reload")[0], 200)
         source = "\n\treturn args;  \n\n"
-        self.host.propose_recipe("review-me", "Review this script", {"type": "object"},
+        self.host.propose_worklet("review-me", "Review this script", {"type": "object"},
                                  source, None, proposed_by="Agent")
-        path = self.directory / "recipes" / "review-me.json"
+        path = self.directory / "worklets" / "review-me.json"
         original = path.read_bytes()
 
         def entry():
-            status, response, _ = self.request("/api/recipes")
+            status, response, _ = self.request("/api/worklets")
             self.assertEqual(status, 200)
-            return json.loads(response)["recipes"][0]
+            return json.loads(response)["worklets"][0]
 
-        page = self.request("/recipes")
-        self.assertIn(b'data-page="recipes"', page[1])
+        page = self.request("/worklets")
+        self.assertIn(b'data-page="worklets"', page[1])
         pending = entry()
         self.assertEqual(pending["state"], "pending")
         self.assertEqual(pending["source"], source)
         self.assertEqual(pending["proposal"]["proposed_by"], "Agent")
         payload = dict(name="review-me", revision=pending["revision"], operator="Reviewer")
-        self.assertEqual(self.request("/api/config", {"action": "approve_recipe", **payload})[0], 403)
+        self.assertEqual(self.request("/api/config", {"action": "approve_worklet", **payload})[0], 403)
         self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(self.change("approve_recipe", **payload)[0], 200)
+        self.assertEqual(self.change("approve_worklet", **payload)[0], 200)
         approved = entry()
         self.assertEqual(approved["state"], "runnable")
         self.assertEqual(approved["approval"]["approved_by"], "Reviewer")
         self.assertEqual(path.with_suffix(".json.bak").read_bytes(), original)
         with open_ledger(self.host.ledger_path) as ledger:
             for started, ended, outcome in [(2, 5, "FAILED"), (0, 1, "SUCCESS")]:
-                append_record(ledger, {"recipe": "review-me", "outcome": outcome,
+                append_record(ledger, {"worklet": "review-me", "outcome": outcome,
                                        "started_at": started, "ended_at": ended,
                                        "run_id": str(started), "actions": []})
-            append_record(ledger, {"recipe": "other", "started_at": 0, "ended_at": 20,
+            append_record(ledger, {"worklet": "other", "started_at": 0, "ended_at": 20,
                                    "outcome": "SUCCESS", "run_id": "other", "actions": []})
-            append_record(ledger, {"type": "action", "recipe": "review-me", "outcome": "UNKNOWN",
+            append_record(ledger, {"type": "action", "worklet": "review-me", "outcome": "UNKNOWN",
                                    "started_at": 0, "ended_at": 30, "run_id": "another", "actions": []})
         self.assertEqual(entry()["stats"], {
             "runs": 2, "success_rate": .5, "p50_duration": 1, "p95_duration": 3,
@@ -590,7 +633,7 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
                 current = entry()
                 self.assertEqual(current["state"], before)
                 payload["revision"] = current["revision"]
-                self.assertEqual(self.change(action + "_recipe", **payload)[0], 200)
+                self.assertEqual(self.change(action + "_worklet", **payload)[0], 200)
                 updated = entry()
                 self.assertEqual(updated["state"], after)
                 self.assertEqual(updated["source"], source)
@@ -598,23 +641,23 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
                 self.assertEqual(event, {"action": action, "operator": "Reviewer",
                                          "revision": current["revision"], "at": event["at"]})
                 self.assertTrue(datetime.fromisoformat(event["at"]).utcoffset() is not None)
-                self.assertEqual(self.change(action + "_recipe", **payload)[0], 400)
+                self.assertEqual(self.change(action + "_worklet", **payload)[0], 400)
                 overview = json.loads(self.request("/api/overview")[1])
-                self.assertEqual([item["name"] for item in overview["attention"] if item["kind"] == "recipe"],
+                self.assertEqual([item["name"] for item in overview["attention"] if item["kind"] == "worklet"],
                                  ["review-me"] if after == "pending" else [])
         self.assertEqual([event["action"] for event in entry()["reviews"]],
                          ["approve", "retire", "restore", "reject", "restore", "approve"])
         payload["revision"] = entry()["revision"]
-        self.assertEqual(self.request("/api/config", {"action": "revoke_recipe", **payload})[0], 403)
-        self.assertEqual(self.change("revoke_recipe", **payload)[0], 200)
+        self.assertEqual(self.request("/api/config", {"action": "revoke_worklet", **payload})[0], 403)
+        self.assertEqual(self.change("revoke_worklet", **payload)[0], 200)
         self.assertNotIn("approval", json.loads(path.read_text()))
         payload["revision"] = entry()["revision"]
-        self.assertEqual(self.request("/api/config", {"action": "delete_recipe", **payload,
+        self.assertEqual(self.request("/api/config", {"action": "delete_worklet", **payload,
                                                      "confirm": True})[0], 403)
-        self.assertEqual(self.change("delete_recipe", **payload)[0], 400)
-        self.assertEqual(self.change("delete_recipe", **payload, confirm=True)[0], 200)
+        self.assertEqual(self.change("delete_worklet", **payload)[0], 400)
+        self.assertEqual(self.change("delete_worklet", **payload, confirm=True)[0], 200)
         self.assertFalse(path.exists())
-        self.assertEqual(json.loads(self.request("/api/recipes")[1])["recipes"], [])
+        self.assertEqual(json.loads(self.request("/api/worklets")[1])["worklets"], [])
 
     def test_probe_save_exposure_policy_limits_disable_remove(self):
         fixture = self.directory / "peer.py"
@@ -774,7 +817,7 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for proposal validation")
     def test_save_captured_success_creates_pending_and_checks_source_at_submission(self):
-        self.path.write_text('recipes_path = "recipes"\nledger_path = "runs.jsonl"\n')
+        self.path.write_text('worklets_path = "worklets"\nledger_path = "runs.jsonl"\n')
         self.assertEqual(self.change("reload")[0], 200)
         store = CaptureStore(self.host.ledger_path)
         source = "return {value: 42};"
@@ -805,17 +848,17 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
         status, reply, _ = self.change("save_captured_source", **reference, **proposal, operator="Proposer")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(reply), {"name": "captured-run", "state": "pending"})
-        recipe, = json.loads(self.request("/api/recipes")[1])["recipes"]
-        self.assertEqual(recipe["source"], source)
-        self.assertEqual(recipe["input_schema"], proposal["input_schema"])
-        self.assertEqual(recipe["proposal"]["proposed_by"], "Proposer")
-        self.assertEqual(recipe["proposal"]["source_run"],
+        worklet, = json.loads(self.request("/api/worklets")[1])["worklets"]
+        self.assertEqual(worklet["source"], source)
+        self.assertEqual(worklet["input_schema"], proposal["input_schema"])
+        self.assertEqual(worklet["proposal"]["proposed_by"], "Proposer")
+        self.assertEqual(worklet["proposal"]["source_run"],
                          {"outcome": "SUCCESS", "started_at": 1, "ended_at": 2})
-        self.assertNotIn("approval", recipe)
+        self.assertNotIn("approval", worklet)
         self.assertEqual(self.change("save_captured_source", **reference, **proposal)[0], 400)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
-    def test_recipe_rows_and_summary_render_before_expanding(self):
+    def test_worklet_rows_and_summary_render_before_expanding(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
         script = r"""
 const assert = require("node:assert/strict");
@@ -829,11 +872,11 @@ class Element {
   addEventListener() {}
   scrollIntoView() { this.scrolled = true; }
 }
-const panels = {recipes: new Element(), health: new Element()};
+const panels = {worklets: new Element(), health: new Element()};
 const document = {createElement: () => new Element(), getElementById: id => panels[id]};
 const stats = {runs: 2, success_rate: .5, last_run: 5, average_duration: 2};
 const source = "\n\treturn '<script>';  \n\n";
-const recipes = [
+const worklets = [
   ...["runnable", "rejected", "retired"].map(state => ({name: state, state, stats})),
   {name: "publisher", state: "stale", reason: "Capability peer.publish classification changed from read to write.",
     description: "Publish the approved update.", revision: "current", source, input_schema: {type: "object"},
@@ -843,20 +886,20 @@ const recipes = [
   ...["pending", "unapproved"].map(state => ({name: state, state, stats})),
   {name: "pending-two", state: "pending", stats},
 ];
-const context = vm.createContext({document, titles: {recipes: "Recipes"},
-  window: {location: {hash: "#recipe-publisher"}}, timeLabel: String, elapsed: value => value + " s",
-  request: async () => ({recipes}), table: () => new Element(), capabilityName: value => value});
+const context = vm.createContext({document, titles: {worklets: "Worklets"},
+  window: {location: {hash: "#worklet-publisher"}}, timeLabel: String, elapsed: value => value + " s",
+  request: async () => ({worklets}), table: () => new Element(), capabilityName: value => value});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
-const render = code.slice(code.indexOf("async function renderRecipes("),
-  code.indexOf("document.querySelector('[data-target=\"recipes\"]')"));
-vm.runInContext(elements + render + "renderRecipes();", context).then(() => {
+const render = code.slice(code.indexOf("async function renderWorklets("),
+  code.indexOf("document.querySelector('[data-target=\"worklets\"]')"));
+vm.runInContext(elements + render + "renderWorklets();", context).then(() => {
   assert.deepEqual(panels.health.children.map(child => child.textContent),
     ["Approved 1", "Pending 2", "Unapproved 1", "Stale 1", "Rejected 1", "Retired 1", "Needs review 4"]);
-  const [queue, library] = panels.recipes.children;
+  const [queue, library] = panels.worklets.children;
   const [heading, review] = queue.children;
   assert.equal(heading.textContent, "Review queue");
-  assert.equal(review.id, "recipe-publisher");
+  assert.equal(review.id, "worklet-publisher");
   assert.equal(review.open, true);
   assert.equal(review.scrolled, true);
   const [summary] = review.children;

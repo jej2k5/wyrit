@@ -55,7 +55,7 @@ def _run_claude(task, approach, settings, env, row):
         cwd.mkdir()
         config_path, config = mcp_config(directory, task, approach)
         allowed_tools = [f"mcp__{name}" for name in sorted(config["mcpServers"])]
-        prompt = task["prompt"] if approach == "wyrit-recipe" else task["prompt"] + JSON_INSTRUCTION
+        prompt = task["prompt"] if approach == "wyrit-worklet" else task["prompt"] + JSON_INSTRUCTION
         args = [
             "claude", "-p", prompt,
             "--output-format", "stream-json", "--verbose", "--model", settings["model"],
@@ -90,16 +90,16 @@ def _run_claude(task, approach, settings, env, row):
         records = read_log(directory / "requests.jsonl")
         requests = [record["request"] for record in records if record["request"] is not None]
         row["downstream_calls"] = len(requests)
-        successful_recipes = []
+        successful_worklets = []
         if approach == "direct":
             outcomes.extend(record["outcome"] for record in records)
         else:
             read_outcomes(directory / "runs.jsonl",
                           lambda capability: (capability or "").removeprefix("bench.") or None,
-                          execution_statuses, outcomes, successful_recipes=successful_recipes)
+                          execution_statuses, outcomes, successful_worklets=successful_worklets)
         row["correct"] = not error and check_answer(task, answer, requests, outcomes)
-        if approach == "wyrit-recipe":
-            row["correct"] = row["correct"] and task["recipe"]["name"] in successful_recipes
+        if approach == "wyrit-worklet":
+            row["correct"] = row["correct"] and task["worklet"]["name"] in successful_worklets
 
 
 def invoke(args, cwd, env, timeout):

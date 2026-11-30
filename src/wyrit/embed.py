@@ -16,11 +16,11 @@ from jsonschema.exceptions import ValidationError
 from .budgets import RunBudgets
 from .capabilities import Capability, CapabilityRegistry, RunAuthorization, _check_json
 from .capture import RunCapture
-from .catalog import _execute_description, _recipe_description
+from .catalog import _execute_description, _worklet_description
 from .host_config import ConfigError
 from .invocation import CALL_CODES, CallError, _check_value
 from .mcp_adapter import _validator
-from .recipes import Recipes
+from .worklets import Worklets
 from .runtime import run_javascript
 
 __all__ = ["Capability", "CapabilityError", "Host", "RunContext"]
@@ -85,7 +85,7 @@ class _RunBinding:
     ledger_path: str | Path | None = None
     tracks_send: bool = False
     capture: RunCapture | None = None
-    recipe: dict[str, Any] | None = None
+    worklet: dict[str, Any] | None = None
     capabilities: dict[str, Capability] | None = None
 
 
@@ -99,7 +99,7 @@ class Host:
         *,
         catalog_provider: CatalogProvider | None = None,
         budgets: RunBudgets | None = None,
-        recipes: str | Path | None = None,
+        worklets: str | Path | None = None,
         ledger_sink: LedgerSink | None = None,
     ) -> None:
         if callable(capabilities) and catalog_provider is None:
@@ -116,7 +116,7 @@ class Host:
         self._catalog_provider = catalog_provider
         self._dispatch = dispatch
         self._budgets = deepcopy(budgets)
-        self._recipes_path = Path(recipes) if recipes is not None else None
+        self._worklets_path = Path(worklets) if worklets is not None else None
         self._ledger_sink = ledger_sink
 
     def _catalog(self, context: RunContext) -> dict[str, Capability]:
@@ -127,40 +127,40 @@ class Host:
             raise ValueError("Could not load run catalog") from None
 
     def catalog_text(self, context: RunContext) -> str:
-        """Render the visible capability catalog and runnable recipe summaries."""
+        """Render the visible capability catalog and runnable worklet summaries."""
         catalog = self._catalog(context)
-        recipes = Recipes(self._recipes_path).entries(catalog, frozenset())
-        return _recipe_description(_execute_description(catalog.values()), [
-            recipe for recipe in recipes if recipe["state"] == "runnable"
+        worklets = Worklets(self._worklets_path).entries(catalog, frozenset())
+        return _worklet_description(_execute_description(catalog.values()), [
+            worklet for worklet in worklets if worklet["state"] == "runnable"
         ])
 
     async def execute(self, source: str, context: RunContext) -> dict[str, Any]:
         """Execute a JavaScript async function body."""
         return await self._execute(source, context)
 
-    async def run_recipe(
+    async def run_worklet(
         self, name: str, arguments: dict[str, JSONValue], context: RunContext,
     ) -> dict[str, Any]:
-        """Run an approved recipe with arguments validated against its schema."""
+        """Run an approved worklet with arguments validated against its schema."""
         if not isinstance(name, str):
-            raise ConfigError("A recipe name is required.")
+            raise ConfigError("A worklet name is required.")
         return await self._execute("", context, name, arguments)
 
     async def _bind_run(
-        self, context: RunContext, run_id: str, source: str, recipe_name: str | None,
+        self, context: RunContext, run_id: str, source: str, worklet_name: str | None,
     ) -> _RunBinding:
         def admit():
             catalog = self._catalog(context)
-            recipe = None
-            if recipe_name is not None:
-                recipe = Recipes(self._recipes_path).get(recipe_name, catalog, frozenset())
-                if recipe is None:
-                    raise ConfigError("Recipe does not exist.")
-                if recipe["state"] != "runnable":
-                    reason = recipe["reason"] or "Approval is required."
-                    raise ConfigError(f"Recipe is {recipe['state']}. {reason}")
-            ids = catalog if recipe is None else recipe["capabilities"]
-            return _RunBinding(tuple(ids), self._dispatch, self._budgets, recipe=recipe,
+            worklet = None
+            if worklet_name is not None:
+                worklet = Worklets(self._worklets_path).get(worklet_name, catalog, frozenset())
+                if worklet is None:
+                    raise ConfigError("Worklet does not exist.")
+                if worklet["state"] != "runnable":
+                    reason = worklet["reason"] or "Approval is required."
+                    raise ConfigError(f"Worklet is {worklet['state']}. {reason}")
+            ids = catalog if worklet is None else worklet["capabilities"]
+            return _RunBinding(tuple(ids), self._dispatch, self._budgets, worklet=worklet,
                                tracks_send=True, capabilities=catalog)
 
         return await to_thread.run_sync(admit)
@@ -172,18 +172,18 @@ class Host:
         run_id = uuid4().hex
         binding = await self._bind_run(context, run_id, source, name)
         metadata = None
-        if binding.recipe is not None:
-            recipe = binding.recipe
+        if binding.worklet is not None:
+            worklet = binding.worklet
             try:
                 _check_json(arguments)
                 _check_value(arguments)
-                _validator(recipe["input_schema"]).validate(arguments)
+                _validator(worklet["input_schema"]).validate(arguments)
             except (ValidationError, TypeError, ValueError, RecursionError):
-                raise ConfigError("INVALID_ARGUMENTS: arguments do not match the recipe schema.") from None
+                raise ConfigError("INVALID_ARGUMENTS: arguments do not match the worklet schema.") from None
             except Exception:
-                raise ConfigError("INVALID_ARGUMENTS: recipe schema could not be evaluated.") from None
-            source = recipe["source"]
-            metadata = {"recipe": name, "source_digest": recipe["approval"]["source_digest"]}
+                raise ConfigError("INVALID_ARGUMENTS: worklet schema could not be evaluated.") from None
+            source = worklet["source"]
+            metadata = {"worklet": name, "source_digest": worklet["approval"]["source_digest"]}
 
         authorization = RunAuthorization(run_id, binding.ids)
 
@@ -194,7 +194,7 @@ class Host:
                 source, run_id=run_id, authorization=authorization, dispatch=dispatch,
                 budgets=binding.budgets, ledger_path=binding.ledger_path,
                 tracks_send=binding.tracks_send, _capture=binding.capture,
-                recipe=metadata, arguments=arguments, ledger_sink=self._ledger_sink,
+                worklet=metadata, arguments=arguments, ledger_sink=self._ledger_sink,
                 context_id=context_id, local_echo=False,
                 isolate_dispatch=binding.capabilities is not None,
             )

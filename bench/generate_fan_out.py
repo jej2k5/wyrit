@@ -61,7 +61,7 @@ def generate():
                 *({"tool": "get-ticket", "arguments": {"id": ticket_id}} for ticket_id in ids),
             ],
             "expected": {"count": len(matches), "hours_logged": sum(t["hours_logged"] for t in matches)},
-            "recipe": {
+            "worklet": {
                 "name": "summarize-open-high-priority-tickets",
                 "description": "Count open high priority tickets and sum their logged hours across the full ticket list.",
                 "input_schema": {"type": "object", "additionalProperties": False},

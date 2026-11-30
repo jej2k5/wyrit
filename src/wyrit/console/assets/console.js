@@ -1,10 +1,10 @@
 "use strict";
 
 const page = document.body.dataset.page;
-const recipeLabel = "recipe";
+const workletLabel = "worklet";
 const titles = {overview: "Overview", servers: "Servers", credentials: "Credentials", mcpxy: "MCPxy",
   capabilities: "Capabilities and policy", policy: "Capabilities and policy",
-  monitor: "Runs", recipes: recipeLabel[0].toUpperCase() + recipeLabel.slice(1) + "s"};
+  monitor: "Runs", worklets: workletLabel[0].toUpperCase() + workletLabel.slice(1) + "s"};
 const token = document.querySelector('meta[name="wyrit-token"]').content;
 const editor = document.getElementById("editor");
 const theme = document.getElementById("theme");
@@ -78,7 +78,7 @@ async function refresh() {
   if (page === "overview") return refreshOverview();
   if (page === "credentials") return renderCredentials();
   if (page === "mcpxy") return renderMCPxy();
-  if (page === "recipes") return renderRecipes();
+  if (page === "worklets") return renderWorklets();
   if (page === "monitor") {
     await refreshMonitoring(true);
     await renderCaptureSettings();
@@ -758,7 +758,7 @@ function saveSourceForm(source, reference, close) {
         operator: operator.value,
         input_schema: JSON.parse(schema.value), ...(code.value === source ? {} : {source: code.value}),
       });
-      message(result.name + " is pending review in " + titles.recipes + ".");
+      message(result.name + " is pending review in " + titles.worklets + ".");
       close();
     } catch (error) {
       feedback.textContent = error.message;
@@ -839,7 +839,7 @@ function runCard(row, preview) {
           save.replaceChildren();
         }, data.source.remaining_seconds * 1000);
         if (data.can_save) {
-          const open = button("Save as " + recipeLabel, () => {
+          const open = button("Save as " + workletLabel, () => {
             const form = saveSourceForm(data.source.text, reference, () => {
               if (form.parentNode === save) save.replaceChildren(open);
             });
@@ -1076,7 +1076,7 @@ function renderOverview(data) {
     ["Runs today", values.runs, {period: "today"}, values.success_rate == null ? "No completed runs today" :
       (values.success_rate * 100).toFixed(1) + "% succeeded"],
     ["Writes denied today", values.writes_denied, {period: "today", outcome: "WRITE_DENIED"}],
-    ["Recipes waiting for review", values.recipes_waiting, {scope: "review"}],
+    ["Worklets waiting for review", values.worklets_waiting, {scope: "review"}],
   ];
   document.getElementById("headlines").replaceChildren(...metrics.map(([label, value, filters, detail]) => {
     const card = node("div");
@@ -1101,7 +1101,7 @@ function renderOverview(data) {
       credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
         {}],
       mcpxy: ["MCPxy pairing has not been checked live.", {server: "mcpxy-pairing"}],
-      recipe: [item.name + " is waiting for review.", {recipe: item.name}],
+      worklet: [item.name + " is waiting for review.", {worklet: item.name}],
       writes: [values.writes_denied + (values.writes_denied === 1 ?
         " write was denied today." : " writes were denied today."), {period: "today", outcome: "WRITE_DENIED"}],
       failure: [count + " " + runs + " had failures in the last hour.", {period: "hour", outcome: "FAILED"}],
@@ -1109,7 +1109,7 @@ function renderOverview(data) {
     }[item.kind];
     const row = node("li");
     row.append(node("p", sentence));
-    if (item.kind === "recipe") row.append(node("span", "Recipe status: " + item.state, "muted"));
+    if (item.kind === "worklet") row.append(node("span", "Worklet status: " + item.state, "muted"));
     const links = node("div", undefined, "actions");
     if (item.kind === "credential") {
       for (const server of item.servers) links.append(runLink("Runs for " + server, {server}));
@@ -1152,51 +1152,51 @@ async function refreshOverview() {
   overviewSnapshot = snapshot;
 }
 
-async function renderRecipes() {
-  const {recipes} = await request("/api/recipes");
-  const panel = document.getElementById("recipes");
+async function renderWorklets() {
+  const {worklets} = await request("/api/worklets");
+  const panel = document.getElementById("worklets");
   panel.replaceChildren();
   const labels = {runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
     rejected: "Rejected", retired: "Retired"};
   const waiting = new Set(["pending", "unapproved", "stale"]);
   const counts = Object.fromEntries(Object.keys(labels).map(status => [status, 0]));
-  for (const recipe of recipes) counts[recipe.state]++;
-  const needsReview = recipes.filter(recipe => waiting.has(recipe.state)).length;
+  for (const worklet of worklets) counts[worklet.state]++;
+  const needsReview = worklets.filter(worklet => waiting.has(worklet.state)).length;
   const strip = document.getElementById("health");
-  strip.setAttribute("aria-label", titles.recipes + " summary");
+  strip.setAttribute("aria-label", titles.worklets + " summary");
   strip.replaceChildren(...Object.entries(labels).map(([status, title]) =>
     node("span", title + " " + counts[status])));
   if (needsReview) strip.append(node("strong", "Needs review " + needsReview, "warn"));
   const queue = node("section");
   queue.append(node("h2", "Review queue"));
-  if (!needsReview) queue.append(node("p", "No recipes waiting for review.", "muted"));
+  if (!needsReview) queue.append(node("p", "No worklets waiting for review.", "muted"));
   const library = node("section");
   library.append(node("h2", "Library"));
-  if (recipes.length === needsReview) library.append(node("p", "No recipes in the library.", "muted"));
+  if (worklets.length === needsReview) library.append(node("p", "No worklets in the library.", "muted"));
   panel.append(queue, library);
   let linkedReview;
-  for (const recipe of recipes) {
-    const detail = node("details", undefined, "recipe-row");
-    detail.id = "recipe-" + recipe.name;
-    const inQueue = waiting.has(recipe.state);
+  for (const worklet of worklets) {
+    const detail = node("details", undefined, "worklet-row");
+    detail.id = "worklet-" + worklet.name;
+    const inQueue = waiting.has(worklet.state);
     if ("#" + detail.id === window.location.hash) {
       detail.open = true;
       linkedReview = detail;
     }
     const summary = node("summary");
-    const fields = node("span", undefined, "recipe-fields");
-    fields.append(node("strong", recipe.name),
-      node("span", labels[recipe.state], recipe.state === "runnable" ? "ok" : "warn"));
-    if (recipe.reason) fields.append(node("span", recipe.reason, "prose muted wide"));
-    if (recipe.description) fields.append(node("span", recipe.description, "prose wide"));
-    if (inQueue && recipe.revision) {
-      const proposal = recipe.proposal;
+    const fields = node("span", undefined, "worklet-fields");
+    fields.append(node("strong", worklet.name),
+      node("span", labels[worklet.state], worklet.state === "runnable" ? "ok" : "warn"));
+    if (worklet.reason) fields.append(node("span", worklet.reason, "prose muted wide"));
+    if (worklet.description) fields.append(node("span", worklet.description, "prose wide"));
+    if (inQueue && worklet.revision) {
+      const proposal = worklet.proposal;
       const sourceRun = proposal?.source_run;
       fields.append(node("span", proposal ?
         "Proposed by " + proposal.proposed_by + " on " + proposal.proposed_at : "Proposal details unavailable.",
       "wide muted"));
-      const capabilities = Object.entries(recipe.capabilities).map(([id, record]) => {
-        const classification = recipe.current_capabilities[id]?.class ?? (record.class + ", unavailable");
+      const capabilities = Object.entries(worklet.capabilities).map(([id, record]) => {
+        const classification = worklet.current_capabilities[id]?.class ?? (record.class + ", unavailable");
         return id + " (" + classification + ")";
       });
       fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No capability calls.", "wide mono"));
@@ -1205,7 +1205,7 @@ async function renderRecipes() {
           elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)) : "No source run recorded.", "wide muted"));
     }
     if (!inQueue) {
-      const {runs, success_rate, last_run, average_duration} = recipe.stats;
+      const {runs, success_rate, last_run, average_duration} = worklet.stats;
       fields.append(node("span", runs + (runs === 1 ? " run" : " runs") + " · " +
         (success_rate == null ? "Success rate —" : (success_rate * 100).toFixed(1) + "% succeeded")),
       node("span", "Last run " + (last_run == null ? "—" : timeLabel(last_run))),
@@ -1213,24 +1213,24 @@ async function renderRecipes() {
     }
     summary.append(fields);
     detail.append(summary);
-    if (recipe.revision) {
-      const review = Array.isArray(recipe.reviews) ? recipe.reviews.at(-1) : null;
+    if (worklet.revision) {
+      const review = Array.isArray(worklet.reviews) ? worklet.reviews.at(-1) : null;
       if (review?.action) {
         const {action, operator, revision, at} = review;
         detail.append(node("p", "Last review action " + action + " by " + operator + " on " + at),
           node("p", "Reviewed revision " + revision, "mono prose"));
-      } else if (recipe.approval) {
-        detail.append(node("p", "Approval recorded by " + recipe.approval.approved_by +
-          " on " + recipe.approval.approved_at));
+      } else if (worklet.approval) {
+        detail.append(node("p", "Approval recorded by " + worklet.approval.approved_by +
+          " on " + worklet.approval.approved_at));
       }
-      detail.append(node("h3", "Source"), node("pre", recipe.source, "run-source"));
-      detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(recipe.input_schema, null, 2), "run-source"));
+      detail.append(node("h3", "Source"), node("pre", worklet.source, "run-source"));
+      detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(worklet.input_schema, null, 2), "run-source"));
       detail.append(node("h3", "Capabilities"), table(["Capability", "Recorded class", "Current class"],
-        Object.entries(recipe.capabilities).map(([id, record]) =>
-          [capabilityName(id), record.class, recipe.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
-      if (recipe.diff) detail.append(node("h3", "Changes since approval"), node("pre", recipe.diff, "run-source"));
+        Object.entries(worklet.capabilities).map(([id, record]) =>
+          [capabilityName(id), record.class, worklet.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
+      if (worklet.diff) detail.append(node("h3", "Changes since approval"), node("pre", worklet.diff, "run-source"));
       if (inQueue) detail.append(node("p",
-        "Approving lets any agent run this recipe by name under the same sandbox, budgets, and write policy.",
+        "Approving lets any agent run this worklet by name under the same sandbox, budgets, and write policy.",
         "prose"));
       const actions = node("div", undefined, "actions");
       const operator = node("input");
@@ -1243,9 +1243,9 @@ async function renderRecipes() {
         busy = true;
         try {
           const result = await request("/api/config", {
-            action, name: recipe.name, revision: recipe.revision, operator: operator.value,
+            action, name: worklet.name, revision: worklet.revision, operator: operator.value,
           });
-          await renderRecipes();
+          await renderWorklets();
           message(result.message);
         } catch (error) {
           message(error.message);
@@ -1255,13 +1255,13 @@ async function renderRecipes() {
       };
       actions.append(label);
       if (inQueue) {
-        const approve = button("Approve", () => update("approve_recipe"), "primary");
-        approve.disabled = Object.values(recipe.current_capabilities).includes(null);
-        actions.append(approve, button("Reject", () => update("reject_recipe")));
-      } else if (recipe.state === "runnable") {
-        actions.append(button("Retire", () => update("retire_recipe")));
+        const approve = button("Approve", () => update("approve_worklet"), "primary");
+        approve.disabled = Object.values(worklet.current_capabilities).includes(null);
+        actions.append(approve, button("Reject", () => update("reject_worklet")));
+      } else if (worklet.state === "runnable") {
+        actions.append(button("Retire", () => update("retire_worklet")));
       } else {
-        actions.append(button("Restore to review", () => update("restore_recipe")));
+        actions.append(button("Restore to review", () => update("restore_worklet")));
       }
       detail.append(actions);
     }
@@ -1270,7 +1270,7 @@ async function renderRecipes() {
   linkedReview?.scrollIntoView();
 }
 
-document.querySelector('[data-target="recipes"]').textContent = titles.recipes;
+document.querySelector('[data-target="worklets"]').textContent = titles.worklets;
 document.getElementById("title").textContent = titles[page];
 document.title = titles[page] + " · Wyrit";
 document.getElementById(page).hidden = false;
@@ -1279,7 +1279,7 @@ if (page === "capabilities" || page === "policy") {
   document.getElementById("capabilities").hidden = false;
   document.getElementById("policy").hidden = false;
 }
-document.getElementById("health").hidden = !(configPage || page === "recipes" || page === "monitor");
+document.getElementById("health").hidden = !(configPage || page === "worklets" || page === "monitor");
 document.getElementById("reload").hidden = !configPage;
 document.querySelector('[data-target="' + (page === "policy" ? "capabilities" : page) + '"]')
   .setAttribute("aria-current", "page");

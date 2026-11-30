@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import tomllib
+import warnings
 from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
@@ -50,7 +51,7 @@ class HostConfig:
     secrets: frozenset[str] = field(repr=False)
     limits: dict = field(default_factory=dict)
     ledger_path: Path | None = None
-    recipes_path: Path | None = None
+    worklets_path: Path | None = None
     credentials: Credentials = field(default_factory=Credentials)
 
     def budgets(self):
@@ -352,18 +353,23 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
         raise ConfigError("config: could not read the TOML file") from None
     except ValueError:
         raise ConfigError("config: invalid TOML") from None
-    _keys(data, {"servers", "limits", "ledger_path", "recipes_path", "credentials"}, "config")
+    if "recipes_path" in data:
+        if "worklets_path" in data:
+            raise ConfigError("Use only worklets_path. Remove recipes_path from the config.")
+        warnings.warn("The recipes_path key is now called worklets_path.", UserWarning)
+        data["worklets_path"] = data.pop("recipes_path")
+    _keys(data, {"servers", "limits", "ledger_path", "worklets_path", "credentials"}, "config")
     config_directory = Path(path).absolute().parent
     credentials = _credentials(data.get("credentials", {}), config_directory)
     limits = _limits(data.get("limits", {}), "config.limits")
     path_value = data.get("ledger_path")
     ledger_path = config_directory / _ledger_path(path_value) if path_value is not None else None
-    recipes_value = data.get("recipes_path")
-    if recipes_value is not None and (
-        not isinstance(recipes_value, str) or not recipes_value.strip() or "\0" in recipes_value
+    worklets_value = data.get("worklets_path")
+    if worklets_value is not None and (
+        not isinstance(worklets_value, str) or not worklets_value.strip() or "\0" in worklets_value
     ):
-        raise ConfigError("config.recipes_path: expected a directory path")
-    recipes_path = config_directory / recipes_value if recipes_value is not None else None
+        raise ConfigError("config.worklets_path: expected a directory path")
+    worklets_path = config_directory / worklets_value if worklets_value is not None else None
     tables = data.get("servers", {})
     if not isinstance(tables, dict):
         raise ConfigError("config.servers: expected a table")
@@ -380,7 +386,7 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
             raise ConfigError(f"servers.{name!r}.namespace: duplicate namespace")
         namespaces.add(server.namespace)
         servers.append(server)
-    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, recipes_path, credentials)
+    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, worklets_path, credentials)
 
 
 def validate_config(config):
@@ -396,10 +402,10 @@ def validate_config(config):
         if not isinstance(config.ledger_path, Path):
             raise ConfigError("config.ledger_path: expected a resolved path")
         _ledger_path(str(config.ledger_path))
-    if config.recipes_path is not None and (
-        not isinstance(config.recipes_path, Path) or "\0" in str(config.recipes_path)
+    if config.worklets_path is not None and (
+        not isinstance(config.worklets_path, Path) or "\0" in str(config.worklets_path)
     ):
-        raise ConfigError("config.recipes_path: expected a resolved path")
+        raise ConfigError("config.worklets_path: expected a resolved path")
     names = set()
     namespaces = set()
     for server in config.servers:

@@ -46,7 +46,7 @@ Pass a fixed iterable of `Capability` specs or a synchronous `catalog_provider(c
 
 A capability supplies an ID, description, input schema, and `classification` of `"read"` or `"write"`. The default classification is `"write"`. An optional output schema defaults to accepting any JSON value. The host validates arguments before dispatch and validates returned values before sending them to the guest. Embedded hosts use the read-only write policy. Calls to write capabilities fail with `DENIED` and `WRITE_POLICY` before invoking dispatch.
 
-Build each `RunContext` from authenticated host identity. Supply an opaque `context_id` for joining audit records, a string `principal`, a string `tenant`, and optional JSON-like `attributes`. Attribute mappings and sequences are copied into immutable mappings and tuples. The provider and dispatch receive the context object in trusted Python. The sandbox receives the script, run protocol messages, and recipe arguments when applicable. Audit records carry the context ID.
+Build each `RunContext` from authenticated host identity. Supply an opaque `context_id` for joining audit records, a string `principal`, a string `tenant`, and optional JSON-like `attributes`. Attribute mappings and sequences are copied into immutable mappings and tuples. The provider and dispatch receive the context object in trusted Python. The sandbox receives the script, run protocol messages, and worklet arguments when applicable. Audit records carry the context ID.
 
 ## Dispatch and execution
 
@@ -56,8 +56,8 @@ Return JSON-compatible values or raise `CapabilityError(code, reason)`. Supporte
 
 `await host.execute(source, context)` returns the MCP execution result shape, including `run_id`, `status`, `value`, `actions`, `unknown_calls`, and budget metadata. Successful runs have status `SUCCESS`. Each execution starts a fresh sandbox and has independent budget accounting. Pass `budgets=RunBudgets(...)` from `wyrit.budgets` to override run and capability limits.
 
-## Recipes and audit
+## Worklets and audit
 
-Pass `recipes` as a path to a directory of Wyrit recipe files. Use the existing proposal and operator approval workflow to prepare recipes. `await host.run_recipe(name, arguments, context)` checks approval, validates arguments, and verifies that the required capabilities match the current scoped catalog. It then runs with only the approved capability declarations. Recipe admission errors raise `ValueError`. Admitted recipe executions return the same result shape as `execute`.
+Pass `worklets` as a path to a directory of Wyrit worklet files. Use the existing proposal and operator approval workflow to prepare worklets. `await host.run_worklet(name, arguments, context)` checks approval, validates arguments, and verifies that the required capabilities match the current scoped catalog. It then runs with only the approved capability declarations. Worklet admission errors raise `ValueError`. Admitted worklet executions return the same result shape as `execute`.
 
 By default, the JSONL ledger uses the existing state directory and stores action audit records inside the run record. Pass a synchronous `ledger_sink(record)` to send records to a host audit store. The sink runs on a trusted worker thread at run completion and can be called concurrently across runs. For each run it receives a record with `type="run"` followed by records with `type="action"` in call order. All records include `run_id` and `context_id`. If a sink raises, the result includes a generic `ledger_error`. Records already accepted by the sink remain in the host audit store.

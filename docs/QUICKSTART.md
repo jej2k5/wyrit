@@ -56,11 +56,11 @@ The run returns a greeting and records a `SUCCEEDED` action. The console and MCP
 | **Servers** | Add, edit, test, enable, or remove a downstream server. Use credential references for HTTPS headers. |
 | **Credentials** | See configured stores, credential status, and the servers that use each reference. Test references here, and add or rotate entries in writable stores. Manage read-only stores in their source systems. |
 | **Capabilities and policy** | Search discovered tool IDs and schemas, control exposure and write allowances, and configure execution limits. |
-| **Recipes** | Review pending, unapproved, or stale recipes and inspect their source, schema, and declared capabilities. Approve or reject proposals and manage recipes in the library. Set `recipes_path` in the TOML to enable recipes. |
+| **Worklets** | Review pending, unapproved, or stale worklets and inspect their source, schema, and declared capabilities. Approve or reject proposals and manage worklets in the library. Set `worklets_path` in the TOML to enable worklets. |
 | **MCPxy** | Pair an HTTPS upstream using a credential-store reference, inspect discovered tools, and open run IDs from the latest live check. |
-| **Runs** | Filter the ledger by outcome, server name, capability ID, recipe name, or period. Search by full or partial run ID. Open a row for retained source, individual calls, failure reasons, and ledger evidence. From a successful run with retained source, choose **Save as recipe** to submit it for review. |
+| **Runs** | Filter the ledger by outcome, server name, capability ID, worklet name, or period. Search by full or partial run ID. Open a row for retained source, individual calls, failure reasons, and ledger evidence. From a successful run with retained source, choose **Save as worklet** to submit it for review. |
 
-Select **Apply filters** to combine Runs filters. Server names, capability IDs, and recipe names match exactly. Run ID search ignores case. The unfiltered live feed starts with the latest 50 ledger entries, and filtered views search older entries too. **Pause feed** holds the visible feed while you inspect it. The **Activity window** controls the capability, policy, and server history views. If a call has an unknown outcome, check the downstream system before retrying.
+Select **Apply filters** to combine Runs filters. Server names, capability IDs, and worklet names match exactly. Run ID search ignores case. The unfiltered live feed starts with the latest 50 ledger entries, and filtered views search older entries too. **Pause feed** holds the visible feed while you inspect it. The **Activity window** controls the capability, policy, and server history views. If a call has an unknown outcome, check the downstream system before retrying.
 
 ## Choose a credential store
 

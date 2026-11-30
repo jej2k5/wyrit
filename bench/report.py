@@ -83,7 +83,7 @@ def markdown(report):
         lines.extend(["Runs with Claude Code permission denials are excluded from statistics.", ""])
     for task, reason in plan["skipped_tasks"].items():
         lines.extend([f"Skipped {task} · {reason}", ""])
-    recipe_tasks = {row["task"] for row in report["runs"] if row["approach"] == "wyrit-recipe"}
+    worklet_tasks = {row["task"] for row in report["runs"] if row["approach"] == "wyrit-worklet"}
     for name, group in [("Overall", report["overall"]), *report["per_task"].items()]:
         losses = ", ".join(group["wyrit_losses"]) or "none"
         comparison = (f"Wyrit trails on {losses}." if all(
@@ -91,8 +91,8 @@ def markdown(report):
         ) else "Comparison unavailable because one or both approaches have no eligible runs.")
         lines.extend([f"## {name}", "", comparison, ""])
         if name != "Overall":
-            if name not in recipe_tasks:
-                lines.extend(["Wyrit-recipe skipped because this task has no recipe.", ""])
+            if name not in worklet_tasks:
+                lines.extend(["Wyrit-worklet skipped because this task has no worklet.", ""])
             lines.extend([
                 "| Approach | Cost / direct | Wall time / direct |",
                 "| --- | ---: | ---: |",
@@ -109,7 +109,7 @@ def markdown(report):
         ])
         lines.extend([
             "| Metric | Direct mean | Direct variance | Wyrit mean | Wyrit variance | "
-            "Wyrit-recipe mean | Wyrit-recipe variance | Wyrit − direct |",
+            "Wyrit-worklet mean | Wyrit-worklet variance | Wyrit − direct |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for metric in group["wyrit_minus_direct"]:
