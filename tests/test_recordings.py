@@ -131,7 +131,7 @@ class RecordingTests(unittest.TestCase):
         for prompt in ("record_a_worklet", "make_a_worklet"):
             response = portal.call(client.get_prompt, prompt)
             name = prompt.replace("_", "-")
-            body = files("src.wyrit").joinpath("skills", name, "SKILL.md").read_text()
+            body = files("src.wyrit").joinpath("skills").joinpath(name).joinpath("SKILL.md").read_text(encoding="utf-8")
             self.assertEqual(response.messages[0].content.text, body)
             header = body.split("---", 2)[1].strip().splitlines()
             self.assertEqual(header[0], f"name: {name}")

@@ -165,7 +165,13 @@ def update(config, ref):
         parts = urlsplit(base[4:])
         base = "git+" + urlunsplit(parts._replace(path=parts.path.rsplit("@", 1)[0]))
         source = base + "@" + ref + separator + fragment
-    result = subprocess.run([uv, "tool", "install", "--reinstall", source],
+    command = [uv, "tool", "install", "--reinstall"]
+    if sys.executable and Path(sys.executable).is_file() and os.access(sys.executable, os.X_OK):
+        command.extend(["--python", sys.executable])
+    else:
+        print("Wyrit could not find its current Python. uv will choose a Python for this update.",
+              file=sys.stderr)
+    result = subprocess.run([*command, source],
                             stdin=subprocess.DEVNULL, capture_output=True)
     if result.returncode:
         raise OperatorError("uv could not reinstall Wyrit. Check the source and your access to it.")

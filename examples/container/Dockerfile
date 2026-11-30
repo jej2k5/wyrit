@@ -1,5 +1,6 @@
+ARG PYTHON_VERSION=3.12
 FROM node:26-bookworm-slim AS node
-FROM python:3.12-slim-bookworm
+FROM python:${PYTHON_VERSION}-slim-bookworm
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap libatomic1 libseccomp2 libstdc++6 util-linux \

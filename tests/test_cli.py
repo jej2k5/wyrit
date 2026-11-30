@@ -378,7 +378,15 @@ else:
         self.assertEqual([call[-1] for call in calls],
                          [self.info.source, "git+https://example.org/wyrit@feature/next",
                           "git+https://example.org/wyrit@feature/next"])
-        self.assertTrue(all(call[:4] == ["uv", "tool", "install", "--reinstall"] for call in calls))
+        for call in calls:
+            self.assertEqual(call[:-1], ["uv", "tool", "install", "--reinstall", "--python", sys.executable])
+
+    def test_update_without_current_python(self):
+        with patch.object(sys, "executable", str(self.bin / "missing-python")):
+            code, output = self.invoke("update")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Wyrit could not find its current Python.", output)
+        self.assertIn(["uv", "tool", "install", "--reinstall", self.info.source], self.records())
 
     def test_uninstall_keeps_config_and_other_entries(self):
         self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
