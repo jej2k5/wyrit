@@ -116,7 +116,8 @@
     "worklets": 33,
     "recorded": 34,
     "documented": 37,
-    "codex": 39
+    "codex": 39,
+    "linux-docker": 40
   },
   "checkpoints": {
     "before_phases": [
@@ -705,6 +706,26 @@
         "allowed_paths": [
           "src/",
           "tests/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 40,
+      "name": "Linux, verified in Docker",
+      "prompt": "prompts/phases/phase-40-linux-in-docker.md",
+      "acceptance": {
+        "allowed_paths": [
+          "examples/container/",
+          "scripts/verify-linux-container.sh",
+          "scripts/docker-seccomp-profile.py",
+          "tests/",
+          "README.md",
+          "docs/LINUX.md",
+          "docs/QUICKSTART.md",
+          "docs/SECURITY_MODEL.md",
+          "docs/RELEASING.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
