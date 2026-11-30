@@ -92,13 +92,15 @@ class Client:
         return original, document
 
     def add_command(self, entry):
-        return [self.command, "mcp", "add", "--scope", "user", "--transport", "stdio",
+        return [self.command or "claude", "mcp", "add", "--scope", "user", "--transport", "stdio",
                 "wyrit", "--", entry["command"], *entry["args"]]
+
+    def registered(self):
+        return "wyrit" in self.read()[1].get("mcpServers", {})
 
     def plan(self, entry):
         if self.command is not None:
             command = self.add_command(entry)
-            command[0] = self.command or "claude"
             if sys.platform == "win32":
                 return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
             return shlex.join(command)
@@ -146,6 +148,76 @@ class Client:
         print(f"Wyrit {'removed from' if removing else 'registered with'} {self.name}.")
 
 
+def temporary_launcher(path):
+    roots = [Path(tempfile.gettempdir()).resolve()]
+    if os.name != "nt":
+        roots.extend(Path(root).resolve() for root in ("/tmp", "/var/tmp"))
+    return any(path.is_relative_to(root) for root in roots)
+
+
+class CodexClient(Client):
+    def add_command(self, entry):
+        launcher = Path(entry["command"])
+        resolved = launcher.resolve()
+        if (temporary_launcher(launcher) or temporary_launcher(resolved)
+                or resolved.name.lower() in {"npx", "npx.cmd", "npx.exe"}):
+            raise OperatorError("Codex needs a permanent Wyrit launcher. Run uv tool install git+https://github.com/jej2k5/wyrit and rerun setup.")
+        return ["codex", "mcp", "add", "wyrit", "--",
+                entry["command"], *entry["args"]]
+
+    def run_mcp(self, *args):
+        if not self.command:
+            raise OperatorError("Codex is missing from PATH. Restore the codex command.")
+        return subprocess.run([self.command, "mcp", *args], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=30)
+
+    def registration(self):
+        result = self.run_mcp("get", "wyrit", "--json")
+        try:
+            if result.returncode == 0:
+                server = json.loads(result.stdout)
+                if isinstance(server, dict) and server.get("name") == "wyrit":
+                    return server
+            result = self.run_mcp("list", "--json")
+            if result.returncode == 0:
+                servers = json.loads(result.stdout)
+                if isinstance(servers, list) and all(
+                    isinstance(server, dict) and isinstance(server.get("name"), str)
+                    for server in servers
+                ):
+                    return next((server for server in servers if server["name"] == "wyrit"), None)
+        except ValueError:
+            pass
+        raise OperatorError("Could not read Codex MCP settings. Run codex mcp list to check them.")
+
+    def registered(self):
+        return self.registration() is not None
+
+    def change(self, entry, *, yes):
+        current = self.registration()
+        removing = entry is None
+        if removing and current is None:
+            return
+        if not removing and current is not None:
+            transport = current.get("transport")
+            if (isinstance(transport, dict) and transport.get("type") == "stdio"
+                    and transport.get("command") == entry["command"]
+                    and transport.get("args") == entry["args"]):
+                return
+            raise OperatorError("Codex has a different Wyrit entry. Run codex mcp remove wyrit and rerun setup.")
+        action = "Remove Wyrit from" if removing else "Register Wyrit with"
+        if not yes:
+            if not confirm(f"{action} {self.name}"):
+                print(f"Kept the MCP settings in {self.name}.")
+                return
+            if self.registration() != current:
+                raise OperatorError("Codex MCP settings changed. Run the command again.")
+        command = ["remove", "wyrit"] if removing else self.add_command(entry)[2:]
+        if self.run_mcp(*command).returncode:
+            raise OperatorError("Could not change Codex MCP settings. Run codex mcp list to check them.")
+        print(f"Wyrit {'removed from' if removing else 'registered with'} {self.name}.")
+
+
 def confirm(message):
     try:
         return input(f"{message}? [y/N] ").strip().lower() in {"y", "yes"}
@@ -174,3 +246,8 @@ def clients():
     cursor = home / ".cursor" / "mcp.json"
     if cursor.is_file():
         yield Client("Cursor", cursor.resolve())
+    codex = shutil.which("codex")
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    path = codex_home / "config.toml"
+    if codex or path.is_file():
+        yield CodexClient("Codex", path.absolute(), codex or "", codex_home / "skills")

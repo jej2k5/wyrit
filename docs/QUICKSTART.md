@@ -2,16 +2,22 @@
 
 ## Install and set up
 
-Install Node.js, npm, Git, and Claude Code first. On Linux, follow the [native sandbox verification handoff](HANDOFF_PHASE_19.md) before running agent scripts.
+Install Node.js, npm, Git, and either Claude Code or Codex first. On Linux, follow the [native sandbox verification handoff](HANDOFF_PHASE_19.md) before running agent scripts.
 
 ```sh
 npx github:jej2k5/wyrit --no-open
 ```
 
-Accept the Claude Code registration and skills if the installer offers them. If the installer asks you to add Wyrit to PATH, follow its instructions and open a new terminal before continuing. Run setup again if you skipped registration.
+Accept the registration and skills for Claude Code or Codex if the installer offers them. If the installer asks you to add Wyrit to PATH, follow its instructions and open a new terminal before continuing. Run setup again if you skipped registration.
 
 ```sh
 wyrit setup --no-open
+```
+
+To register with Codex manually, replace both example paths with your installed Wyrit launcher and config file.
+
+```sh
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
 ```
 
 ## Add a local MCP server
@@ -55,17 +61,17 @@ cd "${XDG_CONFIG_HOME:-$HOME/.config}/wyrit"
 wyrit console --config wyrit.toml
 ```
 
-Open **Servers** and check that `hello` is connected. Open a second terminal, start Claude Code from the same directory, and check that Wyrit is connected.
+Open **Servers** and check that `hello` is connected. Open a second terminal and start Claude Code or Codex from the same directory.
 
 ```sh
 cd "${XDG_CONFIG_HOME:-$HOME/.config}/wyrit"
 claude
 ```
 
-In Claude Code, run `/mcp` to check the connection. Then paste this task and allow the Wyrit tool calls when prompted.
+If you use Codex, run `codex` in place of `claude`. In either client, run `/mcp` to check the connection. Then paste this task and allow the Wyrit tool calls when prompted.
 
 > Use Wyrit's search tool to find hello.greet. Use Wyrit's execute tool to call hello.greet with name Ada. Return the greeting.
 
-Wyrit returns `Hello, Ada!`. In **Runs**, open the newest row to see the source and the `SUCCEEDED` action. After editing the config, select **Reload file** in the console and start a fresh Claude Code session.
+Wyrit returns `Hello, Ada!`. In **Runs**, open the newest row to see the source and the `SUCCEEDED` action. After editing the config, select **Reload file** in the console and start a fresh client session.
 
 Continue to [Worklets](WORKLETS.md) to record and approve a script built from this tool.

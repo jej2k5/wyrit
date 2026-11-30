@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from src.wyrit import cli
+from src.wyrit.cli_clients import clients
 from src.wyrit.cli_install import Installation
 
 
@@ -28,6 +29,7 @@ class CommandTests(unittest.TestCase):
             "HOME": directory, "USERPROFILE": directory, "XDG_CONFIG_HOME": str(self.config.parents[1]),
             "PATH": str(self.bin), "CLI_TEST_CALLS": str(self.calls),
             "CLAUDE_CONFIG_DIR": directory, "UV_CACHE_DIR": "", "XDG_CACHE_HOME": "",
+            "CODEX_HOME": str(self.home / "codex home"),
         }))
         self.info = Installation("0.1.0", "uv tool", "git+https://example.org/wyrit@old", "abcdef")
         self.enterContext(patch("src.wyrit.cli.installation", return_value=self.info))
@@ -81,6 +83,138 @@ if name == "claude":
     def snapshot(self):
         return {path.relative_to(self.home): path.read_bytes()
                 for path in self.home.rglob("*") if path.is_file()}
+
+    def fake_codex(self):
+        for path in [self.cursor, self.desktop, self.claude]:
+            path.unlink()
+        (self.bin / "claude").unlink()
+        executable = self.bin / "codex"
+        executable.write_text(f"#!{sys.executable}\n" + """\
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with open(os.environ["CLI_TEST_CALLS"], "a") as stream:
+    stream.write(json.dumps(["codex", *args]) + "\\n")
+state = Path(os.environ["CODEX_HOME"]) / "servers.json"
+servers = json.loads(state.read_text())
+if args == ["mcp", "get", "wyrit", "--json"]:
+    if "wyrit" not in servers or os.environ.get("CLI_TEST_CODEX_NO_GET"):
+        sys.exit(1)
+    print(json.dumps(servers["wyrit"]))
+elif args == ["mcp", "list", "--json"]:
+    print(json.dumps(list(servers.values())))
+elif args[:4] == ["mcp", "add", "wyrit", "--"]:
+    assert "wyrit" not in servers
+    servers["wyrit"] = {"name": "wyrit", "transport": {
+        "type": "stdio", "command": args[4], "args": args[5:]}}
+    state.write_text(json.dumps(servers))
+elif args == ["mcp", "remove", "wyrit"]:
+    del servers["wyrit"]
+    state.write_text(json.dumps(servers))
+else:
+    sys.exit(2)
+""", encoding="utf-8")
+        executable.chmod(0o700)
+        state = Path(os.environ["CODEX_HOME"]) / "servers.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps({"other": {"name": "other"}}))
+        return executable, state
+
+    def test_codex_detection(self):
+        executable, state = self.fake_codex()
+        self.assertEqual([client.name for client in clients()], ["Codex"])
+        executable.unlink()
+        self.assertEqual(list(clients()), [])
+        (state.parent / "config.toml").touch()
+        self.assertEqual([client.name for client in clients()], ["Codex"])
+        with patch.dict(os.environ, {"CODEX_HOME": ""}):
+            self.assertEqual(list(clients()), [])
+            default = self.home / ".codex"
+            default.mkdir()
+            (default / "config.toml").touch()
+            self.assertEqual(next(clients()).skills, default / "skills")
+
+    def test_codex_setup_consent_preview_and_repeat(self):
+        _, state = self.fake_codex()
+        codex_config = state.with_name("config.toml")
+        codex_config.write_text("# existing config\n")
+        skills = state.parent / "skills"
+        with patch("src.wyrit.cli_clients.temporary_launcher", return_value=False):
+            code, output = self.invoke("setup", "--print")
+            self.assertEqual(code, 0, output)
+            self.assertIn(f'codex mcp add wyrit -- {self.bin / "wyrit"} mcp --config \'{self.config}\'\n', output)
+            self.assertIn(str(skills / "record-a-worklet/SKILL.md"), output)
+            self.assertFalse(self.config.exists())
+            self.assertEqual(self.records(), [])
+            with patch("builtins.input", side_effect=["n", "n"]) as prompt:
+                self.assertEqual(self.invoke("setup", "--no-open")[0], 0)
+            self.assertIn("Register Wyrit with Codex", prompt.call_args_list[0].args[0])
+            self.assertFalse(skills.exists())
+            self.assertNotIn("wyrit", json.loads(state.read_text()))
+            with patch("builtins.input", side_effect=["y", "y"]):
+                code, output = self.invoke("setup", "--no-open")
+            self.assertEqual(code, 0, output)
+            with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+                self.assertEqual(self.invoke("setup", "--no-open")[0], 0)
+        self.assertEqual(codex_config.read_text(), "# existing config\n")
+        self.assertEqual(list(state.parent.glob("config.toml*")), [codex_config])
+        self.assertTrue((skills / "record-a-worklet/SKILL.md").is_file())
+        self.assertTrue((skills / "make-a-worklet/SKILL.md").is_file())
+        adds = [call for call in self.records() if call[:3] == ["codex", "mcp", "add"]]
+        self.assertEqual(adds, [["codex", "mcp", "add", "wyrit", "--", str(self.bin / "wyrit"),
+                                 "mcp", "--config", str(self.config)]])
+
+    def test_codex_conflict_and_list_fallback(self):
+        _, state = self.fake_codex()
+        state.write_text(json.dumps({"wyrit": {"name": "wyrit", "transport": {"type": "http"}}}))
+        with patch.dict(os.environ, {"CLI_TEST_CODEX_NO_GET": "1"}):
+            code, output = self.invoke("setup", "--no-open", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Run codex mcp remove wyrit", output)
+        self.assertIn(["codex", "mcp", "list", "--json"], self.records())
+        self.assertFalse(any(call[:3] == ["codex", "mcp", "add"] for call in self.records()))
+
+    def test_codex_rejects_temporary_launcher(self):
+        self.fake_codex()
+        code, output = self.invoke("setup", "--no-open", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Codex needs a permanent Wyrit launcher.", output)
+        self.assertFalse(any(call[:3] == ["codex", "mcp", "add"] for call in self.records()))
+
+    def test_codex_doctor_update_and_uninstall(self):
+        _, state = self.fake_codex()
+        with patch("src.wyrit.cli.console_check", return_value=None):
+            code, output = self.invoke("doctor")
+            self.assertEqual(code, 1, output)
+            self.assertIn("FAIL Wyrit is missing from Codex. Run wyrit setup", output)
+            self.assertIn("FAIL Codex skill record-a-worklet is missing.", output)
+        skills = state.parent / "skills"
+        custom = skills / "make-a-worklet/SKILL.md"
+        custom.parent.mkdir(parents=True)
+        custom.write_text("Custom skill")
+        with (patch("src.wyrit.cli_clients.temporary_launcher", return_value=False),
+              patch("builtins.input", side_effect=AssertionError("unexpected prompt"))):
+            code, output = self.invoke("setup", "--no-open", "--yes")
+        self.assertEqual(code, 0, output)
+        own = skills / "record-a-worklet/SKILL.md"
+        with patch("src.wyrit.cli_clients.skill_text", return_value="Refreshed skill"):
+            code, output = self.invoke("update")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(own.read_text(), "Refreshed skill")
+        with patch("src.wyrit.cli.console_check", return_value=None):
+            self.assertIn("Wyrit is registered with Codex.", self.invoke("status")[1])
+        with patch("builtins.input", side_effect=["n", "n"]):
+            self.assertEqual(self.invoke("uninstall")[0], 0)
+        self.assertIn("wyrit", json.loads(state.read_text()))
+        self.assertTrue(own.is_file())
+        with patch("builtins.input", side_effect=["y", "y"]):
+            self.assertEqual(self.invoke("uninstall")[0], 0)
+        self.assertIn(["codex", "mcp", "remove", "wyrit"], self.records())
+        self.assertEqual(json.loads(state.read_text()), {"other": {"name": "other"}})
+        self.assertFalse(own.parent.exists())
+        self.assertEqual(custom.read_text(), "Custom skill")
+        self.assertFalse(state.with_name("config.toml").exists())
 
     def test_setup_previews_the_installed_uv_tool_link(self):
         tool = self.home / ".local/share/uv/tools/wyrit"

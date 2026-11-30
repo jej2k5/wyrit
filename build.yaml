@@ -115,7 +115,8 @@
     "installable": 31,
     "worklets": 33,
     "recorded": 34,
-    "documented": 37
+    "documented": 37,
+    "codex": 38
   },
   "checkpoints": {
     "before_phases": [
@@ -675,6 +676,22 @@
           "tests/",
           "scripts/demo.py",
           "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 38,
+      "name": "Codex as an MCP client",
+      "prompt": "prompts/phases/phase-38-codex-client.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/REFERENCE.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
