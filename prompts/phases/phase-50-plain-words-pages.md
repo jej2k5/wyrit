@@ -83,4 +83,6 @@ Tests: a server-default allow with no unlocked tools never renders "0 tools"; Un
 
 Produce the phase handoff covering these too.
 
+**Favicon (operator note, 2026-12-01):** `pyproject.toml` now packages `assets/*.svg`. Write `src/wyrit/console/assets/favicon.svg` as a regular file. No symlinks and no `.txt` copies: buildctl refuses symlinks and fails the phase.
+
 **Test secrets (operator note, 2026-11-23):** buildctl refuses any changed file containing a credential-shaped literal (`ghp_…`, `sk-…`, JWT-shaped strings, or `token = "<long literal>"`-style assignments), even a fake one, and fails the phase. Build fake secrets at runtime instead, for example `FAKE_TOKEN = "ghp_" + "x" * 36`, and assert on that variable; never write the assembled value into a source, fixture or snapshot file.
