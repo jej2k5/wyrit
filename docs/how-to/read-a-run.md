@@ -16,6 +16,8 @@ Open the console for the config that ran the job. Have the run ID or an approxim
 6. Open **Run record** for more detail. Source, arguments, and results depend on capture settings and retention.
 7. For **Outcome unknown**, check the downstream system before retrying. For example, look up the Harbor ticket to see whether it was closed. If you still cannot tell whether a write took effect, hold the retry until you can verify it.
 
+![An expanded failed run: its source, each call and its outcome](images/run-details.png)
+
 ## Check it worked
 
 Match the source or call list to the job you requested. Use the call outcomes and any downstream evidence to decide what still needs doing.

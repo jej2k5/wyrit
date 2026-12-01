@@ -72,7 +72,7 @@ class DocumentationLinksTests(unittest.TestCase):
     def test_how_to_guides(self):
         directory = ROOT / "docs" / "how-to"
         index = directory / "README.md"
-        entries = sorted(page.name for page in directory.iterdir() if page != index)
+        entries = sorted(page.name for page in directory.glob("*.md") if page != index)
         listed = sorted(re.findall(r"^\- \[[^\]\n]+\]\(([^)]+)\)$",
                                    index.read_text(), re.MULTILINE))
         self.assertTrue(entries)

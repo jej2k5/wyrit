@@ -18,7 +18,9 @@ Put Node.js, npm, and Git on PATH. Have Claude Code, Codex, Claude Desktop, or C
 
 ## Check it worked
 
-Look for `Wyrit is registered with Codex.` or the same line with your app's name. In the app, ask the agent to find a read tool through Wyrit.
+Look for `Wyrit is registered with Codex.` or the same line with your app's name. In the app, ask the agent to find a read tool through Wyrit. Then run `wyrit console`. The status line at the top shows how many servers are connected, how many can write, and what needs you.
+
+![The console Overview, with the status line at the top](images/status-line.png)
 
 ## Undo
 

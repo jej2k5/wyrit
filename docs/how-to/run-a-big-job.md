@@ -19,6 +19,8 @@ Connect your app and check that Wyrit sees the servers you need. Setup offers th
 
 ## Check it worked
 
+![The Runs page with recent runs, their outcomes and run IDs](images/runs.png)
+
 Compare the result with the requested task. Check each call, since a script can finish with a mix of call outcomes.
 
 ## Related guides

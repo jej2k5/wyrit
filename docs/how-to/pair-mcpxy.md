@@ -22,6 +22,8 @@ Have your MCPxy instance's HTTPS address, a test upstream, and a saved MCPxy cre
 12. Check **I have verified that the selected write can safely be dispatched once.**
 13. Select **Run live check**.
 
+![The MCPxy pairing page](images/mcpxy.png)
+
 ## Check it worked
 
 Read **Latest live check** for the discovery, read, write, and sandbox results. Open the linked runs. If Wyrit could not confirm that MCPxy blocked the write, check the test upstream before repeating it.
