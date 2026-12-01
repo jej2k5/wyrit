@@ -19,6 +19,7 @@ from urllib.request import urlopen
 from src.wyrit.console.__main__ import ConsoleServer
 from src.wyrit.demo import seed_demo
 
+from app_settings_support import isolate_app_settings
 from test_console import MemorySocket
 
 
@@ -117,6 +118,7 @@ with TemporaryDirectory() as temp:
 
 class DemoConsoleTests(unittest.TestCase):
     def setUp(self):
+        isolate_app_settings(self)
         root = Path(self.enterContext(TemporaryDirectory()))
         path, host = seed_demo(root)
         with patch.object(ConsoleServer, "server_bind"), patch.object(ConsoleServer, "server_activate"):

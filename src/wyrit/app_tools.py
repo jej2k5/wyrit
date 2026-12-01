@@ -1,6 +1,8 @@
 """Import app-owned MCP settings for the trusted host."""
 
+from contextlib import contextmanager
 from dataclasses import replace
+import fcntl
 from glob import escape
 from hashlib import sha256
 import json
@@ -21,6 +23,7 @@ APPS = {"claude-code": "Claude Code", "codex": "Codex",
         "claude-desktop": "Claude Desktop", "cursor": "Cursor"}
 CLIENTS = {"claude-code": "claude-code", "codex-mcp-client": "codex"}
 APP_HEARTBEAT_INTERVAL = 15
+APP_REPORT_RETENTION = 24 * 60 * 60
 _END_OF_YEAR_9999 = 253402300800
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -278,6 +281,18 @@ def _inventory_path(config_path, ledger_path, app):
     return sidecar(ledger_path, f".{identity}.{app or 'unknown'}.app-tools.json")
 
 
+@contextmanager
+def _inventory_lock(path):
+    # Reports are replaced on each heartbeat, so lock a stable file.
+    fd = os.open(path.with_suffix(".lock"),
+                 os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, servers, *,
                           host_id, stopped=False):
     base = _inventory_path(config_path, ledger_path, app)
@@ -291,7 +306,10 @@ def publish_app_inventory(config_path, ledger_path, app, cwd, revision, report, 
             json.dump({"report": report, "servers": servers, "cwd": str(cwd),
                        "revision": revision, "pid": os.getpid(), "heartbeat": time.time(),
                        "stopped": stopped}, stream)
-        temporary.replace(path)
+        with _inventory_lock(base):
+            temporary.replace(path)
+            if stopped:
+                _retained_reports(base, time.time())
     except OSError:
         pass
     finally:
@@ -314,7 +332,7 @@ def _process_exists(pid):
     return True
 
 
-def _inventory_reports(path, config_path, app, now):
+def _inventory_reports(path, now):
     for report_path in (*sorted(path.parent.glob(f"{escape(path.stem)}.*.json")), path):
         try:
             inventory = _read(report_path)
@@ -324,7 +342,8 @@ def _inventory_reports(path, config_path, app, now):
             if type(heartbeat) not in (int, float) or not 0 <= heartbeat < _END_OF_YEAR_9999:
                 heartbeat = None
             pid = inventory.get("pid")
-            live = (heartbeat is not None and 0 <= now - heartbeat <= 3 * APP_HEARTBEAT_INTERVAL
+            expired = heartbeat is None or now - heartbeat > 3 * APP_HEARTBEAT_INTERVAL
+            live = (not expired and heartbeat <= now
                     and not inventory.get("stopped") and type(pid) is int and pid > 0
                     and _process_exists(pid))
             last_seen = heartbeat if heartbeat is not None else report_path.stat().st_mtime
@@ -334,9 +353,37 @@ def _inventory_reports(path, config_path, app, now):
         if (isinstance(inventory.get("report"), list)
                 and all(isinstance(line, str) for line in inventory["report"])
                 and isinstance(inventory.get("servers"), list)):
-            revision = app_config_revision(config_path, app, cwd)[1:]
-            matches = inventory.get("revision") == [list(item) if item else None for item in revision]
-            yield live, last_seen, inventory, cwd, matches
+            yield live, last_seen, inventory, cwd, report_path, inventory.get("stopped") or expired
+
+
+def _retained_reports(path, now):
+    reports = list(_inventory_reports(path, now))
+    if not reports:
+        return []
+    newest = max(reports, key=lambda report: report[1])[4]
+    retained = []
+    for live, last_seen, inventory, cwd, report_path, removable in reports:
+        if report_path != newest and removable and now - last_seen > APP_REPORT_RETENTION:
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            else:
+                continue
+        retained.append((live, last_seen, inventory, cwd))
+    return retained
+
+
+def _read_retained_reports(path, now):
+    if not path.with_suffix(".lock").exists() and not path.exists() and not any(
+        path.parent.glob(f"{escape(path.stem)}.*.json")
+    ):
+        return []
+    try:
+        with _inventory_lock(path):
+            return _retained_reports(path, now)
+    except OSError:
+        return [report[:4] for report in _inventory_reports(path, now)]
 
 
 def app_inventories(config_path, config):
@@ -344,9 +391,13 @@ def app_inventories(config_path, config):
     now = time.time()
     for app in (*APPS, None):
         path = _inventory_path(config_path, config.ledger_path, app)
-        candidates = sorted(_inventory_reports(path, config_path, app, now),
+        candidates = sorted(_read_retained_reports(path, now),
                             key=lambda report: report[:2], reverse=True)
-        reports = [candidate[:3] for candidate in candidates if candidate[4]]
+        reports = []
+        for live, last_seen, inventory, cwd in candidates:
+            revision = app_config_revision(config_path, app, cwd)[1:]
+            if inventory.get("revision") == [list(item) if item else None for item in revision]:
+                reports.append((live, last_seen, inventory))
         if reports:
             rows = {}
             for live, last_seen, inventory in reports:

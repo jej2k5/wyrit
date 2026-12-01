@@ -88,6 +88,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    Counters and status include servers from the app, a stuck or down server says why, and an app server's tools can be marked read-only in Wyrit.
 46. Don't show health from a host that has stopped
    When the app session ends or its Wyrit stops, its servers show as not running, never as connected.
+47. Cleanup before more people install it
+   Old host reports are deleted, uninstall finishes and asks before purging, one huge server line can't exhaust memory, and tests no longer depend on the machine.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -112,6 +114,7 @@ The codex milestone is phase 39.
 The linux-docker milestone is phase 41.
 The py311 milestone is phase 42.
 The app-tools milestone is phase 46.
+The cleanup milestone is phase 47.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
@@ -145,3 +148,4 @@ After phase 43, the operator: Rerun `wyrit setup`, restart the apps, run a two-t
 Found 2026-11-30: phase 43's rule matched secret names inside longer words (PAT in PYTHONPATH, AUTH in AUTHOR), which would block filesystem servers. Phase 44 matches whole parts of the name. The phase 43 live check moves to after phase 44.
 Found 2026-11-30: the console listed Claude Code's three servers but its counters showed 0; rea stayed connecting with no reason, buildctl-discover was down with no reason, and debate-relay's read tools were all denied as writes. Phase 45 fixes those.
 Found 2026-11-30: after an app session ends, the console kept showing the stopped host's last health as connected. Phase 46 marks it not running. Then the operator's live check with Claude Code, and one pull request for phases 43 to 46.
+Found 2026-12-01: tagging v0.2.0, two console tests failed on the operator's Mac because they read real app settings. Phase 47 isolates them and clears the open fix items from the phase 43 to 46 reviews.

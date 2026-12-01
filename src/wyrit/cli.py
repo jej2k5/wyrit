@@ -15,7 +15,7 @@ import time
 from uuid import uuid4
 
 from .app_tools import APPS, app_inventories, app_server_rows
-from .cli_clients import CodexClient, OperatorError, clients
+from .cli_clients import CodexClient, OperatorError, clients, confirm
 from .host_config import ConfigError
 from .cli_install import (
     DEFAULT_SOURCE, executable_cache, installation, record_source, recorded_source, source_path, update, uv_tool,
@@ -291,23 +291,26 @@ def setup(args):
     return int(failed or any(not passed for passed, _ in checks))
 
 
-def purge_credentials(config):
+def credentials_to_purge(config):
     from .credentials import DESKTOP_TYPES
 
     credentials = config.credentials
     aliases = {credentials.default, *(alias for alias, _ in credentials.stores)}
-    deleted_kinds = set()
+    seen_kinds = set()
     for alias in sorted(aliases):
         _, kind = credentials.selection(alias)
-        if kind not in DESKTOP_TYPES or kind in deleted_kinds:
+        if kind not in DESKTOP_TYPES or kind in seen_kinds:
             continue
         store = credentials.open(alias)
         names = store.names()
         if names is None:
             raise OperatorError(f"Could not list credentials in {alias}. Unlock the store and try again.")
         for name in names:
-            store.delete(name)
-        deleted_kinds.add(kind)
+            # Some stores list attributes even when the password data is locked.
+            if store.get(name) is None:
+                raise OperatorError(f"Could not read credentials in {alias}. Unlock the store and try again.")
+        yield alias, store, tuple(sorted(names))
+        seen_kinds.add(kind)
 
 
 def uninstall(args):
@@ -322,18 +325,59 @@ def uninstall(args):
     uv = uv_tool(info, alternative)
     config = args.config
     loaded = None
-    if config.exists():
+    try:
+        config.stat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise OperatorError(f"Could not read {config}. Check file access and retry.") from None
+    else:
         try:
             loaded = load_config(config, resolve_environment=False)
         except ConfigError:
-            if args.purge:
-                raise OperatorError(f"Could not read credential settings in {config}. Fix the TOML and retry.") from None
-    for client in clients():
-        client.change(None, yes=args.yes)
-        client.change_skills("remove", yes=args.yes)
+            raise OperatorError(f"Could not read {config}. Fix the TOML and retry.") from None
+    purge = []
     if args.purge and loaded is not None:
         try:
-            purge_credentials(loaded)
+            purge = list(credentials_to_purge(loaded))
+        except (CredentialError, OSError):
+            raise OperatorError("Could not read desktop credentials. Unlock the credential store and retry.") from None
+    detected = list(clients())
+    if args.purge:
+        print("Desktop credentials to remove")
+        for alias, _, names in purge:
+            for name in names:
+                print(f"  {alias} / {name}")
+        if not any(names for _, _, names in purge):
+            print("  None")
+        if not args.yes and not confirm("Continue with uninstall and purge"):
+            print("Canceled uninstall.")
+            return 0
+    failed = False
+    for client in detected:
+        errors = []
+        try:
+            client.change(None, yes=args.yes)
+        except (OperatorError, OSError, subprocess.TimeoutExpired):
+            if isinstance(client, CodexClient):
+                fix = "Run codex mcp remove wyrit when codex is on PATH."
+            elif client.name == "Claude Code":
+                fix = "Run claude mcp remove --scope user wyrit when claude is on PATH."
+            else:
+                fix = f"Remove mcpServers.wyrit from {client.path}."
+            errors.append(f"Wyrit's registration may be left in {client.name}. {fix}")
+        try:
+            client.change_skills("remove", yes=args.yes)
+        except (OperatorError, OSError, UnicodeError):
+            errors.append(f"Wyrit skills may be left in {client.name}. Remove the Wyrit skills under {client.skills}.")
+        if errors:
+            print(" ".join(errors), file=sys.stderr)
+            failed = True
+    if purge:
+        try:
+            for _, store, names in purge:
+                for name in names:
+                    store.delete(name)
         except CredentialError:
             raise OperatorError("Could not purge desktop credentials. Unlock the credential store and retry.") from None
     result = subprocess.run([uv, "tool", "uninstall", "wyrit"], stdin=subprocess.DEVNULL,
@@ -356,6 +400,7 @@ def uninstall(args):
         else:
             print("Kept credentials in their existing stores.")
     print("Wyrit uninstalled.")
+    return int(failed)
 
 
 def build_parser():

@@ -130,8 +130,8 @@ class Client:
 
     def change(self, entry, *, yes):
         if entry is None and self.command == "":
-            print(f"Wyrit's entry may still be in {self.path} under mcpServers.wyrit. "
-                  "It does nothing without Claude Code.")
+            if self.registered():
+                raise OperatorError("Claude Code is missing from PATH. Restore the claude command and retry.")
             return
         original, document = self.read()
         servers = document.setdefault("mcpServers", {})
@@ -234,9 +234,15 @@ class CodexClient(Client):
 
     def change(self, entry, *, yes):
         if entry is None and not self.command:
-            print(f"Wyrit's entry may still be in {self.path} under [mcp_servers.wyrit]. "
-                  "It does nothing without Codex.")
-            return
+            try:
+                with self.path.open("rb") as stream:
+                    if "wyrit" not in tomllib.load(stream).get("mcp_servers", {}):
+                        return
+            except FileNotFoundError:
+                return
+            except (ValueError, TypeError):
+                raise OperatorError("Could not read Codex MCP settings. Check config.toml.") from None
+            raise OperatorError("Codex is missing from PATH. Restore the codex command.")
         current = self.registration()
         removing = entry is None
         if removing and current is None:

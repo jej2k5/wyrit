@@ -9,7 +9,7 @@
 - `wyrit status` prints install, client, config, and console state. `wyrit doctor` also probes local dependencies and sandbox support.
 - `wyrit update` updates from the recorded install source and refreshes installed skills. `--ref` selects a source ref.
 - `wyrit credentials stores` lists stores. `set` adds or updates a writable entry. `list` lists entries where supported. `test` takes a server name and checks its connection. `rm` removes a named entry. `--force` permits removal of a referenced entry. `--store` selects an alias.
-- `wyrit uninstall` removes client registrations and Wyrit. `--yes` accepts prompts. `--purge` also requests removal of local state and eligible credentials.
+- `wyrit uninstall` removes client registrations, installed Wyrit skills, and the Wyrit tool. If an app cleanup fails, Wyrit reports what may remain, gives a way to remove it, continues with the other cleanup, and exits with a nonzero status. Uninstall keeps the config and credentials by default. With `--purge`, Wyrit checks that it can read the configured desktop credentials, lists their names, and asks for confirmation before changing anything. Declining cancels the uninstall. `--yes` skips the prompts and still lists the names. Purge removes the config, install record, and listed credentials. External stores keep their entries.
 
 Use `--config` to select a TOML file. The default is `$XDG_CONFIG_HOME/wyrit/wyrit.toml` or `~/.config/wyrit/wyrit.toml` on Unix, and `%APPDATA%/wyrit/wyrit.toml` or the user's `AppData/Roaming` equivalent on Windows. `--port` defaults to 4790 and accepts 1 through 65535. `-h` and `--help` show parser help.
 
@@ -34,6 +34,8 @@ Claude Code contributes user servers, local servers for the working directory, a
 Wyrit reads app settings at startup and checks for changes when handling MCP messages. It supports stdio and Streamable HTTP with headers over HTTPS. It skips app-managed sign-in, app bundles, unsupported transports, its own registration, and invalid entries. App credentials stay in the app config and the trusted host uses them at runtime. Shell-style variable references such as `${VAR}` resolve from the Wyrit process environment.
 
 A server in `wyrit.toml` wins when names match. Writes are denied for imported servers. Set `enabled = false` in `[app_tools]` to turn off imports, or list server names in `exclude` to leave them out. `wyrit status` and `wyrit doctor` show each imported server's source and last reported health. Wyrit shows **Not used yet** until an app session loads the current app settings.
+
+Wyrit keeps reports from stopped hosts and hosts with expired heartbeats for 24 hours from their last heartbeat. Older reports without a heartbeat use the file modification time. Host shutdown and report reads remove expired history. Wyrit keeps each app's newest report so it can show when that app's servers were last seen.
 
 Use the Servers page to mark an app tool read-only or add a setting to `wyrit.toml`:
 
