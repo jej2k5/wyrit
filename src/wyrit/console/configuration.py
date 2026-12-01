@@ -73,9 +73,10 @@ def _stage(path, content):
 
 
 class Configuration:
-    def __init__(self, path, host, change_token):
+    def __init__(self, path, host, change_token, *, demo=False):
         self.path = Path(path).resolve()
         self.host = host
+        self.demo = demo
         self.lock = Lock()
         self.secrets = {change_token}
         self.credentials = CredentialPage(self)
@@ -104,11 +105,19 @@ class Configuration:
                 if value:
                     self.secrets.add(value)
 
+    def app_servers(self, config):
+        if self.demo:
+            return [{"name": "harbor-calendar", "source": "Claude Code", "transport": "stdio", "health": "not_used",
+                     "reason": None, "tools": [], "exposed": 0, "credentials_in_app": False}]
+        return app_server_rows(config, app_inventories(self.path, config))
+
     def state(self):
         content, data = self._read()
         config = load_config(self.path, resolve_environment=False)
         inventory = self.host.inventory()
         _, credentials = self.credentials.rows(self.credentials.context())
+        write_policy = {cap.id: not denied for cap, denied in self.host.catalog(None)
+                        if cap.classification == "write"}
         servers = []
         for server in config.servers:
             settings = data["servers"][server.name]
@@ -122,16 +131,18 @@ class Configuration:
                 "reason": health.reason if health else None,
                 "credentials": [{"store": row["store"], "state": row["state"], "name": row["name"]}
                                 for row in credentials if any(use["server"] == server.name for use in row["uses"])],
+                "write_tools": sum(cap.id in write_policy for cap in tools),
                 "headers": {name: bool(os.environ.get(ref["env"])) if "env" in ref else None
                             for name, ref in settings.get("headers", {}).items()},
                 "tools": [
                     dict(definitions[name].to_dict() if name in definitions else {},
-                         name=name, exposed=name not in server.exclude
+                         name=name, can_write=name in definitions and write_policy.get(definitions[name].id, False),
+                         exposed=name not in server.exclude
                          and (server.expose is None or name in server.expose))
                     for name in names
                 ],
             })
-        app_servers = app_server_rows(config, app_inventories(self.path, config))
+        app_servers = self.app_servers(config)
         for server in app_servers:
             settings = config.app_tools_policy.get(server["name"], {})
             for tool in server["tools"]:
@@ -170,7 +181,7 @@ class Configuration:
             raise ConfigError("Fix the servers table in the configuration file.")
         if action == "app_tools_read":
             config = load_config(self.path, resolve_environment=False)
-            rows = app_server_rows(config, app_inventories(self.path, config))
+            rows = self.app_servers(config)
             source = request.get("source")
             eligible = {tool["name"] for row in rows if row["name"] == name and row["source"] == source
                         for tool in row["tools"] if not tool.get("destructive")}
@@ -235,7 +246,8 @@ class Configuration:
 
             if self.path.read_bytes() != original:
                 raise ConfigError("The file changed during the edit. Refresh and try again.")
-            canonical = _stage(self.path, _toml(data))
+            saved = _toml(data)
+            canonical = _stage(self.path, saved)
             try:
                 os.replace(canonical, candidate)
             finally:
@@ -262,7 +274,7 @@ class Configuration:
                     rollback.unlink(missing_ok=True)
                 self.host.reload(self.path)
                 raise
-            return {"message": "Configuration saved."}
+            return {"message": "Configuration saved.", "revision": sha256(saved).hexdigest()}
         finally:
             candidate.unlink(missing_ok=True)
 
@@ -278,21 +290,23 @@ class Configuration:
         elif action == "enabled":
             server["enabled"] = request.get("enabled")
         elif action == "policy":
-            tool = request.get("tool")
-            denied = request.get("deny_writes")
-            if tool is None:
-                server["deny_writes"] = denied
-            elif isinstance(tool, str):
-                policies = server.setdefault("capabilities", {})
-                policy = policies.setdefault(tool, {})
-                if denied is None:
-                    policy.pop("deny_writes", None)
-                    if not policy:
-                        del policies[tool]
+            self._set_write_policy(server, request.get("tool"), request.get("deny_writes"))
+        elif action == "write_policies":
+            changes = request.get("changes")
+            if (not isinstance(changes, list) or not changes
+                    or any(not isinstance(change, dict) or "deny_writes" not in change
+                           or (change.get("tool") is not None and not isinstance(change["tool"], str))
+                           or (change["deny_writes"] is not None and type(change["deny_writes"]) is not bool)
+                           for change in changes)):
+                raise ConfigError("Select valid write settings.")
+            if len({change.get("tool") for change in changes}) != len(changes):
+                raise ConfigError("Set writes once per tool or server.")
+            for change in changes:
+                tool, denied = change.get("tool"), change["deny_writes"]
+                if tool is None and denied is None:
+                    server.pop("deny_writes", None)
                 else:
-                    policy["deny_writes"] = denied
-            else:
-                raise ConfigError("Select a capability.")
+                    self._set_write_policy(server, tool, denied)
         elif action == "exposure":
             tool, exposed = request.get("tool"), request.get("exposed")
             if not isinstance(tool, str) or type(exposed) is not bool:
@@ -311,3 +325,20 @@ class Configuration:
                 server.pop("exclude", None)
         else:
             raise ConfigError("Choose a supported configuration action.")
+
+    @staticmethod
+    def _set_write_policy(server, tool, denied):
+        if tool is None:
+            server["deny_writes"] = denied
+        elif isinstance(tool, str):
+            if denied is None:
+                policies = server.get("capabilities", {})
+                policy = policies.get(tool)
+                if policy is not None:
+                    policy.pop("deny_writes", None)
+                    if not policy:
+                        del policies[tool]
+            else:
+                server.setdefault("capabilities", {}).setdefault(tool, {})["deny_writes"] = denied
+        else:
+            raise ConfigError("Select a tool.")

@@ -16,7 +16,6 @@ from sqlite3 import Error as StorageError
 from urllib.parse import parse_qs
 import webbrowser
 
-from ..app_tools import app_inventories, app_server_rows
 from ..capture import DEFAULT_SOURCE_SECONDS, CaptureStore, contains_credential
 from ..configured_host import configured_host
 from ..host_config import ConfigError, load_config
@@ -44,7 +43,7 @@ class ConsoleServer(ThreadingHTTPServer):
     def __init__(self, path, host, port, *, demo=False):
         self.change_token = secrets.token_urlsafe(32)
         self.demo = demo
-        self.configuration = Configuration(path, host, self.change_token)
+        self.configuration = Configuration(path, host, self.change_token, demo=demo)
         self.monitor = None
         super().__init__(("127.0.0.1", port), ConsoleHandler)
 
@@ -86,7 +85,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def parse_request(self):
         return super().parse_request() and self.valid_host()
 
-    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None, *, location=None):
+    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None, *,
+              location=None, cache_control="no-store"):
         if self.request_version == "HTTP/0.9":
             self.request_version = "HTTP/1.0"
         nonce = nonce or secrets.token_urlsafe(24)
@@ -103,8 +103,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.send_header("Location", location)
         self.send_header("Content-Security-Policy",
                          f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-                         "font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-        self.send_header("Cache-Control", "no-store")
+                         "font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Connection", "close")
@@ -136,8 +136,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     .replace("@NONCE@", nonce).replace("@TOKEN@", self.server.change_token)
                     .replace("@STYLE@", asset("console.css")).replace("@SCRIPT@", asset("console.js")))
             self.reply(200, html.encode(), "text/html; charset=utf-8", nonce)
+        elif self.path == "/assets/favicon.svg":
+            self.reply(200, ASSETS.joinpath("favicon.svg").read_bytes(), "image/svg+xml")
         elif self.path == FONT:
-            self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
+            self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2",
+                       cache_control="public, max-age=86400")
         elif self.path == "/api/cli-status":
             self.run_configuration(self.cli_status)
         elif self.path == "/api/overview":
@@ -176,7 +179,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         config = load_config(configuration.path, resolve_environment=False)
         configuration.secrets.update(config.secrets)
         _, credentials = configuration.credentials.rows(configuration.credentials.context())
-        app_servers = app_server_rows(config, app_inventories(configuration.path, config))
+        app_servers = configuration.app_servers(config)
         result = overview(self.server.monitoring(), configuration.host, config, now=time.time(),
                           app_servers=app_servers)
         enabled = {server.name for server in config.servers if server.enabled}
@@ -184,7 +187,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             servers = sorted({use["server"] for use in row["uses"]} & enabled)
             if servers and row["state"] != "Passed":
                 result["attention"].append({"kind": "credential", "name": row["name"], "store": row["store"],
-                                            "state": row["state"], "servers": servers})
+                                            "state": row["state"], "servers": servers,
+                                            **({"field": row["field"]} if row["field"] else {})})
         if configuration.mcpxy.needs_check():
             result["attention"].append({"kind": "mcpxy"})
         return result
@@ -245,7 +249,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         scope, = query.get("scope", [""])
         config_path = self.server.configuration.path
         config = load_config(config_path, resolve_environment=False)
-        apps = app_server_rows(config, app_inventories(config_path, config))
+        apps = self.server.configuration.app_servers(config)
         if filters.get("server") or scope == "connected":
             history = monitor.health.poll()
             names = defaultdict(set)
@@ -447,8 +451,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 store.configure(key, request.get("seconds"))
             return {"message": "Capture settings saved."}
-        if self.server.demo:
-            raise ConfigError("Server and policy changes are disabled in the demo.")
+        if self.server.demo and action != "write_policies":
+            raise ConfigError("Only write settings can be changed for demo servers.")
         return self.server.configuration.apply(request)
 
     def run_configuration(self, operation):

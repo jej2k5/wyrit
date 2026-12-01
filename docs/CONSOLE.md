@@ -1,43 +1,56 @@
 # Console
 
-Run `wyrit console` to manage the installed host. Run `wyrit demo` to explore with fictional data.
+Run `wyrit console` to manage your Wyrit install. Run `wyrit demo` to try the same pages with fictional servers, credentials, worklets, and runs. Changes in the demo apply to its temporary data.
 
-## Overview
+![Wyrit console tour](media/console-tour.gif)
 
-See connected servers, today's runs, recent activity, and **Needs you**. Select a count or attention item to open the related page or filtered Runs feed.
+## Status line and Overview
 
-![Overview, a failed run, worklet review, and credential inventory](media/console-tour.gif)
+The status line stays at the top. Read the pill first, then check how many servers are connected, how many can write, what needs attention, and when the last run ended. Hover over the last run time for the exact time. The console refreshes every five seconds. Use the theme buttons to follow your system or choose light or dark. On a phone, use **Console page** to move between pages.
 
-## Runs
-
-Filter by outcome, server, capability, worklet, time period, or run ID. Select **Apply filters** to combine filters. Expand a run to see retained source, individual calls, and ledger evidence. Select **Pause feed** to keep the current rows in view. If a call has an unknown outcome, check the downstream system before retrying.
-
-Select a successful run with retained source to save it as a worklet. To use several runs, select their checkboxes and choose **Make a worklet**. With a connected MCP session, use **Start recording** and **Stop recording**. Select a finished recording and choose **Open recording** to read its steps and draft.
-
-![Opening a finished recording and reading its draft](media/recording.gif)
+In **Overview**, open a **Needs you** item to go to the place where you can act. Select a count to open filtered **Runs**. Use **Pause** to hold the **Live activity** list while you read it. Press it again to resume.
 
 ## Servers
 
-Add, edit, test, enable, or remove downstream servers. Use credential references for HTTPS headers. App server rows show their source, tools, and last reported health. **Not used yet** means no app session has loaded the current app settings. **Not running** means every report for the server has stopped or expired. The row shows when a host last reported it. Connection failures show a reason, including a short stderr excerpt when Wyrit can show it safely. Edit the connection in the app that owns it.
+Check each server's write block. **Writes blocked** means every agent can only read. **Writes allowed on N tools** shows which tools can write when there are three or fewer. **Writes allowed** means the server's write tools can write.
 
-Use **Mark read-only** for one tool. To change several on the same server, select the tools and choose **Mark the selected tools read-only**. Wyrit saves the change in `wyrit.toml`. The app applies it on its next request to Wyrit. Removed servers leave their saved tool settings visible as unused. **Reload file** picks up changes made outside this console.
+Use **Change** to edit the server default or the setting for one tool. **Save write settings** asks for confirmation when the change allows writes. Check the server and tool names, then select **Allow writes on N tools**. The setting applies on the agents' next request. Blocking writes saves without confirmation. Select **Undo** within 10 seconds to restore the old settings. Undo asks for confirmation if it would allow writes again.
 
-## Capabilities and policy
+Use **Add server**, **Edit**, and **Test** to set up a connection. Use **More** to enable or disable a server or to remove it. Read the removal dialog before confirming. Select **Reload** after editing `wyrit.toml` outside the console.
 
-Search discovered tools by name and inspect their schemas. Set which tools the agent can see and which writes Wyrit allows. Set global or server limits for time, call count, and output size. Use the activity window to inspect recent policy and capability events.
+Open **From your apps** to see app server names, sources, and connection status. Change the connection in the app shown on the row. **Not used yet** means Wyrit has yet to load those settings in an app session. **Not running** means its reported sessions have stopped or expired. On a supported app server, use **Mark read-only** for one tool or select several and use **Mark the selected tools read-only**. The change applies on the app's next request to Wyrit.
 
 ## Credentials
 
-See configured stores, references, and the servers using them. Test references and add or rotate values in writable stores. Manage values in read-only stores at the source. See [Credentials](CREDENTIALS.md) for setup and migration.
+Review stores, credential references, and the servers using each reference. Choose **Test** to check a reference. Use a writable store to add a credential and **Rotate** to replace its value. For a read-only store, make changes at the source. To remove a credential from a writable store, open its **More** menu and read the server and header references in the confirmation dialog. See [Credentials](CREDENTIALS.md) for store setup.
+
+## Tools and writes
+
+Check **Writes by server** or use **Change** to edit write permissions. Under **Tools agents see**, search by tool name and use **Show** or **Hide** to change visibility.
+
+Under **Limits**, set values for **All servers** or for an individual server. The form shows the current value and lets you clear an override to use the default.
+
+- **Time limit per run (seconds)** limits the whole script.
+- **Time limit per call (seconds)** limits an individual tool call.
+- **Most tool calls per run** caps how many calls a script can make.
+- **Largest result (KB)** caps how much data a tool can return to a script.
 
 ## Worklets
 
-Open the review queue to inspect proposed source, inputs, capabilities, and any recording. Enter an operator label and select **Approve** or **Reject**. The library shows approved worklets and their run statistics. Use it to retire worklets or restore retired ones for review.
+Open a worklet in the review queue. Check **Source**, **Input schema**, **Tools**, and **Recorded steps** when present. Enter **Your name for the record** and select **Approve** or **Reject**. Approved worklets are available to agents by name. Use the library to check run history, retire a worklet, or restore it for review.
 
 ![Reviewing recorded steps and approving a worklet](media/worklet-review.gif)
 
-## MCPxy
+## Runs
 
-Pair an HTTPS MCPxy endpoint using its base URL, upstream slug, and credential store reference. Use a test upstream with read-only credentials and keep MCPxy's write deny policy enabled. The live check dispatches the selected write once. Choose a write that is safe to dispatch against the test upstream.
+Filter by outcome, server, tool, worklet, run ID, period, or group. Use **Apply filters** to show results and **Clear filters** to reset. Expand a row to see its source when retained, individual calls, and the **Run record**. Use **Pause feed** to hold the list while you read. If a call shows **Outcome unknown**, check the system it called before retrying.
 
-Run the check to inspect discovery, reads, write denial, and guest isolation. Open the linked run records to inspect the results.
+Select **Save as worklet** on a run with suitable retained source. For several runs, select their checkboxes and choose **Make a worklet**. With a connected app session, use **Start recording** and **Stop recording**. Choose **Open recording** to read the recorded steps, candidate inputs, and worklet draft.
+
+![Opening a finished recording and reading its draft](media/recording.gif)
+
+Under **Activity and history**, choose the activity window and open **Tool activity**, **Limits hit and writes blocked**, or **Server history**. Use **Capture settings** to manage how long Wyrit keeps generated code or tool arguments and results.
+
+## MCPxy pairing
+
+Pair an optional MCPxy endpoint with **MCPxy address**, **Upstream name**, and **Credential for MCPxy**. Use a test upstream with read-only credentials and keep MCPxy's write blocking on. The live check sends the selected write once. Choose a write that is safe to send to that test upstream. Review the discovery, read, write, and sandbox results. Use the links in **Latest live check** to open the related runs.

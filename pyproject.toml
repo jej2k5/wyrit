@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wyrit"
-version = "0.2.1"
+version = "0.3.0"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -24,4 +24,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 wyrit = ["runtime_child.cjs", "worklet_scan.cjs", "wyrit.example.toml", "skills/*/SKILL.md"]
-"wyrit.console" = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.woff2", "assets/*.txt"]
+"wyrit.console" = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.woff2", "assets/*.svg", "assets/*.txt"]

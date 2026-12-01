@@ -4,51 +4,104 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="wyrit-token" content="@TOKEN@">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <title>Wyrit Console</title>
 <style nonce="@NONCE@">@STYLE@</style>
 </head>
 <body data-page="@PAGE@">
-<aside>
-  <div class="brand">Wyrit</div>
-  <nav aria-label="Console">
-    <a href="/" data-target="overview">Overview <span id="attention-count" class="nav-count mono" hidden></span></a>
-    <div class="section-label">Connect</div>
-    <a href="/servers" data-target="servers">Servers <span id="server-count" class="nav-count mono" hidden></span></a>
-    <a href="/credentials" data-target="credentials">Credentials</a>
-    <a href="/mcpxy" data-target="mcpxy">MCPxy</a>
-    <div class="section-label">Control</div>
-    <a href="/capabilities" data-target="capabilities">Capabilities and policy</a>
-    <a href="/worklets" data-target="worklets">Worklets</a>
-    <div class="section-label">Watch</div>
-    <a href="/runs" data-target="monitor">Runs</a>
-  </nav>
-  <label class="theme">Theme
-    <select id="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select>
-  </label>
-</aside>
-<main>
-  <header><h1 id="title">Overview</h1><button id="reload" type="button" hidden>Reload file</button></header>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="status-line">
+  <strong class="brand"><span class="brand-mark" aria-hidden="true">{w}</span>wyrit</strong>
+  <div id="overall-state" class="state-pill muted">◐ Checking…</div>
+  <div id="status-facts" class="status-facts"></div>
+  <span class="live-marker muted">Live · updates every 5 s</span>
+  <div class="theme" id="theme" role="radiogroup" aria-label="Theme"></div>
+</header>
+<nav aria-label="Console">
+  <label class="page-menu">Console page<select id="console-page"></select></label>
+  <a href="/" data-target="overview">Overview</a>
+  <a href="/servers" data-target="servers">Servers</a>
+  <a href="/credentials" data-target="credentials">Credentials</a>
+  <a href="/capabilities" data-target="capabilities">Tools and writes</a>
+  <a href="/worklets" data-target="worklets">Worklets</a>
+  <a href="/runs" data-target="monitor">Runs</a>
+  <a href="/mcpxy" data-target="mcpxy">MCPxy pairing</a>
+</nav>
+<main id="content" tabindex="-1">
+  <div class="page-heading"><h1 id="title">Overview</h1><div class="actions">
+    <button id="reload" type="button" hidden>Reload</button>
+    <button class="primary" id="add" type="button" hidden>Add server</button>
+  </div></div>
   <div id="health" class="health" hidden aria-label="Server health"></div>
-  <p id="message" role="status" aria-live="polite" hidden></p>
-  <section id="overview" hidden>
-    <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
-    <h2>Needs you</h2>
-    <div id="needs-you"></div>
-    <h2>Servers</h2>
-    <div id="overview-servers"></div>
-    <h2>Last five runs</h2>
-    <div id="overview-runs"></div>
-  </section>
+  <p id="announcement" class="visually-hidden" role="status"></p>
+  <p id="message" hidden></p>
+  <div id="write-status" role="status" aria-live="polite"></div>
+  <dialog id="write-dialog" class="action-dialog" aria-labelledby="write-dialog-title"></dialog>
+  <dialog id="remove-dialog" class="action-dialog" aria-labelledby="remove-dialog-title"></dialog>
+  <div id="control-room" class="control-room" hidden>
+    <div>
+      <section id="overview" hidden>
+        <div id="overview-intro" class="overview-intro" hidden>
+          <h2>Find. Compose. Run. <em>Reuse.</em></h2>
+          <p>Wyrit lets agents run scripts that call your MCP tools in a sandbox.</p>
+          <p>Run this command to connect your apps and tools.</p>
+          <code>$ wyrit setup</code>
+        </div>
+        <h2>Needs you</h2>
+        <div id="needs-you"></div>
+        <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
+        <h2>Servers</h2>
+        <div id="overview-servers"></div>
+      </section>
+      <section id="servers" hidden>
+        <div id="server-list"></div>
+        <form id="editor" hidden>
+          <h2 id="editor-title">Server settings</h2>
+          <div class="fields">
+            <label>Name<input name="name" required></label>
+            <label>Tool name prefix<input name="namespace" required></label>
+            <label>How it connects<select name="transport"><option value="http">Web address</option><option value="stdio">Local program</option></select></label>
+            <label class="http">Web address<input class="mono" name="url" type="url"></label>
+            <label class="stdio" hidden>Executable<input class="mono" name="command"></label>
+            <label class="stdio" hidden>Arguments (JSON list)<textarea class="mono" name="args" rows="2"></textarea></label>
+            <fieldset class="http wide">
+              <legend>Header references</legend>
+              <div id="header-rows"></div>
+              <button id="add-header" type="button">Add header</button>
+            </fieldset>
+            <label class="wide">Tools agents see ("all" or a JSON list of tool names)<input class="mono" name="expose" required></label>
+            <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
+          </div>
+          <div class="actions">
+            <button id="test" type="button">Test connection</button>
+            <button class="primary" type="submit">Save server</button>
+            <button id="cancel" type="button">Cancel</button>
+          </div>
+          <p id="editor-message" hidden></p>
+        </form>
+      </section>
+    </div>
+    <aside class="activity" aria-labelledby="activity-title">
+      <div class="page-heading">
+        <h2 id="activity-title">Live activity</h2>
+        <button id="pause-activity" type="button" aria-pressed="false">Pause</button>
+      </div>
+      <div id="overview-runs"></div>
+      <a href="/runs">All runs</a>
+    </aside>
+  </div>
   <section id="credentials" hidden>
-    <div class="toolbar"><h2>Stores</h2><button id="refresh-credentials" type="button">Refresh page</button></div>
+    <div class="toolbar"><h2>Stores</h2><button id="refresh-credentials" type="button">Reload</button></div>
     <div id="credential-stores"></div>
     <h2>Credentials</h2>
     <div id="credential-list"></div>
     <dialog id="credential-dialog" aria-labelledby="credential-dialog-title"></dialog>
   </section>
   <section id="mcpxy" hidden>
+    <p>MCPxy is a proxy for MCP tools, and pairing it with Wyrit is optional.</p>
     <form id="mcpxy-pair"></form>
-    <div class="toolbar"><h2>Discovered tools</h2><button id="refresh-mcpxy" type="button">Refresh discovery</button></div>
+    <div class="toolbar"><h2>Discovered tools</h2><button id="refresh-mcpxy" type="button" disabled aria-describedby="refresh-mcpxy-reason">Reload</button></div>
+    <p id="refresh-mcpxy-reason" class="muted">Save a pairing before reloading tools.</p>
     <div id="mcpxy-tools"></div>
     <form id="mcpxy-check" hidden></form>
     <h2>Latest live check</h2>
@@ -59,42 +112,17 @@
       was unchanged. Keep header values out of your notes.</p>
   </section>
   <section id="worklets" hidden></section>
-  <section id="servers" hidden>
-    <div class="toolbar"><h2>Downstream servers</h2><button class="primary" id="add" type="button">Add server</button></div>
-    <div id="server-list"></div>
-    <form id="editor" hidden>
-      <h2 id="editor-title">Server settings</h2>
-      <div class="fields">
-        <label>Name<input name="name" required></label>
-        <label>Namespace<input name="namespace" required></label>
-        <label>Transport<select name="transport"><option value="http">HTTP</option><option value="stdio">Stdio</option></select></label>
-        <label class="http">Endpoint URL<input class="mono" name="url" type="url"></label>
-        <label class="stdio" hidden>Executable<input class="mono" name="command"></label>
-        <label class="stdio" hidden>Arguments (JSON list)<textarea class="mono" name="args" rows="2"></textarea></label>
-        <fieldset class="http wide">
-          <legend>Header references</legend>
-          <div id="header-rows"></div>
-          <button id="add-header" type="button">Add header</button>
-        </fieldset>
-        <label class="wide">Exposure ("all" or a JSON list of tool names)<input class="mono" name="expose" required></label>
-        <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
-      </div>
-      <div class="actions">
-        <button id="test" type="button">Test connection</button>
-        <button class="primary" type="submit">Save server</button>
-        <button id="cancel" type="button">Cancel</button>
-      </div>
-      <p id="editor-message" role="status" aria-live="polite" hidden></p>
-    </form>
+  <section id="policy" hidden>
+    <h2>Writes by server</h2>
+    <div id="policies"></div>
   </section>
   <section id="capabilities" hidden>
-    <div class="toolbar"><label>Search capabilities<input id="query" type="search" autocomplete="off"></label></div>
+    <div class="toolbar">
+      <h2>Tools agents see</h2>
+      <label>Search tools<input id="query" type="search" autocomplete="off"></label>
+    </div>
     <div id="catalog"></div>
-  </section>
-  <section id="policy" hidden>
-    <div class="toolbar"><h2>Write allowances</h2></div>
-    <div id="policies"></div>
-    <div class="toolbar"><h2>Execution limits</h2></div>
+    <h2>Limits</h2>
     <div id="limits"></div>
   </section>
   <section id="monitor" hidden>
@@ -106,18 +134,10 @@
       <label>Outcome
         <select name="outcome">
           <option value="">All outcomes</option>
-          <option value="SUCCESS">Successful run</option>
-          <option value="FAILED">Failed run or call</option>
-          <option value="TIMED_OUT">Timed out</option>
-          <option value="CANCELLED">Cancelled</option>
-          <option value="SUCCEEDED">Successful call</option>
-          <option value="DENIED">Denied call</option>
-          <option value="WRITE_DENIED">Write denied by policy</option>
-          <option value="UNKNOWN">Unknown outcome</option>
         </select>
       </label>
       <label>Server name<input name="server" autocomplete="off"></label>
-      <label>Capability ID<input name="capability" autocomplete="off"></label>
+      <label>Tool ID<input name="capability" autocomplete="off"></label>
       <label>Worklet name<input name="worklet" autocomplete="off"></label>
       <label>Search run IDs<input name="q" type="search" autocomplete="off"></label>
       <label>Run period
@@ -137,10 +157,16 @@
       <button type="submit">Apply filters</button>
       <a href="/runs">Clear filters</a>
     </form>
-    <p id="monitor-message" role="status" hidden></p>
-    <div id="recording-controls" class="toolbar"></div>
-    <div id="recording-draft" hidden></div>
+    <p id="monitor-message" hidden></p>
+    <div class="run-headings" aria-hidden="true">
+      <span>Time</span><span>Outcome</span><span>Worklet or tool</span><span>Duration</span><span>Run ID</span>
+    </div>
     <div id="run-feed"></div>
+    <section aria-labelledby="recording-title">
+      <h2 id="recording-title">Recording controls</h2>
+      <div id="recording-controls" class="actions"></div>
+      <div id="recording-draft" hidden></div>
+    </section>
     <h2>Activity and history</h2>
     <div class="toolbar">
       <label>Activity window
@@ -151,15 +177,21 @@
         </select>
       </label>
     </div>
-    <h2>Capability activity</h2>
-    <div id="capability-stats"></div>
-    <h2>Limits hit and writes denied</h2>
-    <div id="policy-history"></div>
-    <h2>Server history</h2>
-    <div id="server-history"></div>
-    <p id="capture-summary" class="prose"></p>
+    <details id="activity-history">
+      <summary>Tool activity</summary>
+      <div id="capability-stats"></div>
+    </details>
+    <details id="limit-history">
+      <summary>Limits hit and writes blocked</summary>
+      <div id="policy-history"></div>
+    </details>
+    <details id="connection-history">
+      <summary>Server history</summary>
+      <div id="server-history"></div>
+    </details>
     <details id="capture-controls">
       <summary>Capture settings</summary>
+      <p id="capture-summary" class="prose"></p>
       <div id="capture-settings"></div>
     </details>
   </section>

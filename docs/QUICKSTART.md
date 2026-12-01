@@ -63,7 +63,7 @@ cd "${XDG_CONFIG_HOME:-$HOME/.config}/wyrit"
 wyrit console --config wyrit.toml
 ```
 
-Open **Servers** and check that `hello` is connected. Open a second terminal and start Claude Code or Codex from the same directory.
+Check the status line, then open **Servers** and check that `hello` is connected. App servers appear under **From your apps** after setup. On a phone, use **Console page** to switch pages. Open a second terminal and start Claude Code or Codex from the same directory.
 
 ```sh
 cd "${XDG_CONFIG_HOME:-$HOME/.config}/wyrit"
@@ -74,6 +74,8 @@ If you use Codex, run `codex` in place of `claude`. In either client, run `/mcp`
 
 > Use Wyrit's search tool to find hello.greet. Use Wyrit's execute tool to call hello.greet with name Ada. Return the greeting.
 
-Wyrit returns `Hello, Ada!`. In **Runs**, open the newest row to see the source and the `SUCCEEDED` action. After editing the config, select **Reload file** in the console and start a fresh client session.
+Wyrit returns `Hello, Ada!`. In **Runs**, open the newest row to see the source and the call marked **Succeeded**. After editing the config, select **Reload** in the console and start a fresh client session.
 
 Continue to [Worklets](WORKLETS.md) to record and approve a script built from this tool.
+
+For write settings, limits, and worklet review, see the [Console guide](CONSOLE.md). Run `wyrit demo` to try those flows with fictional data.

@@ -2,33 +2,63 @@
   "title": "Wyrit console tour",
   "steps": [
     {
-      "name": "Check the overview",
+      "name": "Read the status line",
       "open": "/",
-      "expect": "Needs you",
+      "expect": "servers connected",
       "hold": 2
     },
     {
-      "name": "Filter to the archive failure",
+      "name": "Check which servers can write",
+      "open": "/servers",
+      "expect": "Read-only for every agent",
+      "hold": 2
+    },
+    {
+      "name": "Open Harbor write settings",
+      "click": "css:#server-harbor-tickets .write-state button",
+      "expect": "Change writes for harbor-tickets",
+      "hold": 2
+    },
+    {
+      "name": "Choose to allow writes on Harbor",
+      "click": "css:#write-dialog input[name=\"server-default\"][value=\"allow\"]",
+      "expect": "Same as server (allowed)",
+      "hold": 1
+    },
+    {
+      "name": "Review the write change",
+      "click": "Save write settings",
+      "expect": "This applies to the agents’ next request.",
+      "hold": 2
+    },
+    {
+      "name": "Confirm the write change",
+      "click": "Allow writes on 1 tool",
+      "expect": "Undo",
+      "hold": 1
+    },
+    {
+      "name": "Restore the previous setting",
+      "click": "Undo",
+      "expect": "Restored write settings for harbor-tickets.",
+      "hold": 2
+    },
+    {
+      "name": "Inspect a worklet waiting for review",
+      "open": "/worklets#worklet-harbor-ticket-triage",
+      "expect": "Recorded step 1",
+      "hold": 2
+    },
+    {
+      "name": "Filter Runs to the archive failure",
       "open": "/runs?outcome=FAILED&capability=tickets.fetch-archive",
       "expect": "fetch-archive",
       "hold": 2
     },
     {
-      "name": "Inspect the failure code",
-      "click": "css:.run-row",
-      "expect": "TOOL_ERROR",
-      "hold": 2
-    },
-    {
-      "name": "Review the recorded worklet",
-      "open": "/worklets#worklet-harbor-ticket-triage",
-      "expect": "Dropped",
-      "hold": 2
-    },
-    {
-      "name": "Check the credential reference",
-      "open": "/credentials",
-      "expect": "harbor-reference",
+      "name": "Open the failed run",
+      "click": "css:.run-row > summary",
+      "expect": "Tool reported an error",
       "hold": 2
     }
   ]

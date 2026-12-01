@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -18,6 +19,7 @@ from urllib.request import urlopen
 
 from src.wyrit.console.__main__ import ConsoleServer
 from src.wyrit.demo import seed_demo
+from src.wyrit.ledger import append_record, open_ledger
 
 from app_settings_support import isolate_app_settings
 from test_console import MemorySocket
@@ -59,11 +61,51 @@ with (patch.object(ConsoleServer, "server_bind") as bind,
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"http://127.0.0.1:{PORT}/\n")
 
+    def test_demo_ignores_ambient_app_settings(self):
+        with TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / ".claude.json").write_text(json.dumps({
+                "mcpServers": {"ambient-claude-server": {"command": sys.executable}},
+            }))
+            code = """
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+from wyrit.console.__main__ import ConsoleServer
+
+real_home = Path(os.environ["HOME"])
+def check(server):
+    assert Path.home() != real_home
+    assert Path(os.environ["CODEX_HOME"]) != real_home
+    assert Path(os.environ["CLAUDE_CONFIG_DIR"]) != real_home
+    state = server.configuration.state()
+    assert [row["name"] for row in state["app_servers"]] == ["harbor-calendar"]
+    assert "ambient-claude-server" not in json.dumps(state)
+
+sys.argv = ["scripts/demo.py", "--port", "4790", "--no-open"]
+with (patch.object(ConsoleServer, "server_bind"),
+      patch.object(ConsoleServer, "server_activate"),
+      patch.object(ConsoleServer, "server_port", 4790, create=True),
+      patch.object(ConsoleServer, "serve_forever", check),
+      patch("wyrit.console.configuration.app_inventories", side_effect=AssertionError("Read app settings"))):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+            env = {**self.no_home_environment(), "HOME": temp, "USERPROFILE": temp,
+                   "CODEX_HOME": temp, "CLAUDE_CONFIG_DIR": temp}
+            result = subprocess.run([sys.executable, "-S", "-B", "-c", code], cwd=ROOT,
+                                    env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_seed_with_standard_library_only(self):
         code = """
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 sys.path.insert(0, "src")
 from wyrit.demo import seed_demo
@@ -162,6 +204,13 @@ class DemoConsoleTests(unittest.TestCase):
         self.assertEqual(set(servers), {"harbor-tickets", "cedar-crm"})
         self.assertTrue(all(server["health"] == "connected" for server in servers.values()))
         self.assertFalse(servers["cedar-crm"]["settings"]["deny_writes"])
+        effective_writes = {row["name"]: row["writable"] for row in overview["servers"]}
+        self.assertEqual(effective_writes, {
+            "harbor-tickets": [], "cedar-crm": ["add-note"], "harbor-calendar": [],
+        })
+        self.assertEqual([row["name"] for row in state["app_servers"]], ["harbor-calendar"])
+        self.assertTrue(any(row["classification"] == "read" for row in overview["activity"]))
+        self.assertTrue(any(row["write_blocked"] for row in overview["activity"]))
         monitor = self.runs()
         rows = [row["record"] for row in monitor["feed"]]
         actions = [action for row in rows for action in row["actions"]]
@@ -199,8 +248,22 @@ class DemoConsoleTests(unittest.TestCase):
 
     def test_demo_refuses_live_settings_changes(self):
         self.request("/api/config", {"action": "reload"}, status=400)
+        self.request("/api/config", {"action": "write_policies", "name": "real-server",
+                                     "changes": [{"deny_writes": False}]}, status=400)
         self.request("/api/credentials", {"action": "test"}, status=403)
         self.request("/api/mcpxy", {"action": "live_check"}, status=403)
+
+    def prepare_rendering_checks(self):
+        self.request("/api/config", {"action": "capture", "name": "cedar-crm",
+                                     "namespace": "crm", "seconds": 0})
+        now = time.time()
+        with open_ledger(self.server.configuration.host.ledger_path) as ledger:
+            append_record(ledger, {
+                "run_id": "a" * 64, "started_at": now - 2, "ended_at": now,
+                "outcome": "TIMED_OUT", "limit_hit": {"name": "run_deadline", "value": 2},
+                "actions": [{"outcome": "UNKNOWN", "capability": "tickets.close-ticket",
+                             "reason": "CONNECTION_DROP", "duration_seconds": 1}],
+            })
 
     def scenario_paths(self):
         paths = sorted((ROOT / "docs" / "demo").glob("*.json"))
@@ -209,6 +272,7 @@ class DemoConsoleTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for the offline scenario check")
     def test_recorder_scenarios_offline(self):
+        self.prepare_rendering_checks()
         script = Path(__file__).with_name("demo_scenarios.cjs")
         with subprocess.Popen(["node", script, *self.scenario_paths()], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, encoding="utf-8") as process:
@@ -230,12 +294,23 @@ class DemoConsoleTests(unittest.TestCase):
     def test_recorder_scenarios(self):
         from playwright.sync_api import expect, sync_playwright
 
+        self.prepare_rendering_checks()
         base = f"http://127.0.0.1:{PORT}"
 
         def respond(route):
             request = route.request
             payload = request.post_data_json if request.method == "POST" else None
-            headers, body = self.request(request.url.removeprefix(base), payload, browser_headers=request.headers)
+            path = request.url.removeprefix(base)
+            headers, body = self.request(path, payload, browser_headers=request.headers)
+            if path == "/api/mcpxy":
+                data = json.loads(body)
+                data["latest"] = {
+                    "time": time.time(), "url": "https://proxy.invalid", "upstream": "demo",
+                    "run_ids": {"discovery": "a" * 64},
+                    "steps": [{"status": "pass", "evidence": "Found the fictional tool."}],
+                }
+                body = json.dumps(data).encode()
+                headers["Content-Length"] = str(len(body))
             route.fulfill(status=200, headers=headers, body=body)
         paths = self.scenario_paths()
         with sync_playwright() as playwright:
@@ -243,12 +318,107 @@ class DemoConsoleTests(unittest.TestCase):
             browser = (playwright.chromium.launch(channel="chrome") if engine == "chrome"
                        else getattr(playwright, engine).launch())
             with browser:
-                page = browser.new_page(locale="en-US", timezone_id="America/Chicago")
-                page.route(base + "/**", respond)
-                page.set_default_timeout(5000)
-                for path in paths:
-                    with self.subTest(scenario=path.name):
-                        self.check_scenario(page, base, json.loads(path.read_text()), expect)
+                for width in (1440, 390):
+                    with self.subTest(width=width):
+                        page = browser.new_page(viewport={"width": width, "height": 900},
+                                                has_touch=width == 390,
+                                                locale="en-US", timezone_id="America/Chicago")
+                        try:
+                            page.route(base + "/**", respond)
+                            page.set_default_timeout(5000)
+                            self.check_layout(page, base, width, expect)
+                            # Approval changes demo state. Only the main tour repeats at phone width.
+                            for path in paths if width == 1440 else (ROOT / "docs/demo/scenario.json",):
+                                with self.subTest(scenario=path.name):
+                                    self.check_scenario(page, base, json.loads(path.read_text()), expect)
+                        finally:
+                            page.close()
+
+    def check_layout(self, page, base, width, expect):
+        paths = ("/", "/servers", "/credentials", "/capabilities", "/policy",
+                 "/worklets", "/runs", "/mcpxy")
+        for path in paths:
+            with self.subTest(path=path):
+                page.goto(base + path)
+                expect(page.locator("#status-facts")).to_contain_text("servers connected")
+                if path == "/servers":
+                    page.get_by_text("From your apps", exact=False).click()
+                if path == "/mcpxy":
+                    link = page.get_by_role("link", name="View run aaaaaaaa", exact=True)
+                    expect(link).to_have_text("aaaaaaaa")
+                    expect(link).to_have_attribute("href", "/runs?q=" + "a" * 64)
+                if path == "/runs":
+                    for label in ("Calls with an unknown outcome in the last hour (1)",
+                                  "Runs that hit the time limit (1)"):
+                        expect(page.locator("#health").get_by_text(label, exact=True)).to_be_visible()
+                    page.get_by_text("Capture settings", exact=True).click()
+                    expect(page.locator("#capture-settings table")).to_be_visible()
+                    names = page.locator("#capture-settings button").evaluate_all(
+                        "buttons => buttons.map(button => button.getAttribute('aria-label'))")
+                    self.assertTrue(names and all(names))
+                    self.assertEqual(len(names), len(set(names)))
+                    page.get_by_text("Tool activity", exact=True).click()
+                    page.get_by_text("Limits hit and writes blocked", exact=True).click()
+                    page.get_by_text("Open recording", exact=True).click()
+                    expect(page.locator("#recording-draft")).to_be_visible()
+                    page.get_by_text("Show recording details", exact=True).click()
+                    bounds = page.locator("#run-filters").bounding_box()
+                    for control in page.locator("#run-filters :is(input, select, button, a)").all():
+                        box = control.bounding_box()
+                        self.assertLessEqual(box["x"] + box["width"], bounds["x"] + bounds["width"])
+                    expect(page.locator(".run-fields").first.locator(":scope > *")).to_have_count(5)
+                    page.locator(".run-row > summary").first.click()
+                    expect(page.locator(".run-row[open] .record-link")).to_be_visible()
+                if path in ("/", "/servers"):
+                    expect(page.locator(".activity-row .tool-chip").first).to_be_visible()
+                    self.assertEqual(page.locator(".activity-row .tool-chip").evaluate_all("""
+                        chips => chips.filter(chip => getComputedStyle(chip).whiteSpace !== 'nowrap' ||
+                          getComputedStyle(chip).textOverflow !== 'ellipsis' ||
+                          chip.title !== chip.getAttribute('aria-label')).length
+                    """), 0)
+                    pause = page.get_by_role("button", name="Pause", exact=True)
+                    pause.click()
+                    expect(pause).to_have_attribute("aria-pressed", "true")
+                if path == "/runs":
+                    pause = page.get_by_role("button", name="Pause feed", exact=True)
+                    pause.click()
+                    expect(pause).to_have_attribute("aria-pressed", "true")
+                self.assertEqual(page.get_by_role("heading", level=1).count(), 1)
+                for landmark in ("banner", "navigation", "main"):
+                    self.assertEqual(page.get_by_role(landmark).count(), 1)
+                headings = page.get_by_role("heading").evaluate_all(
+                    "headings => headings.map(heading => Number(heading.tagName.slice(1)))")
+                self.assertTrue(all(current <= previous + 1 for previous, current in zip(headings, headings[1:])))
+                self.assertNotRegex(page.locator("main").inner_text(), r"\\b[0-9a-fA-F]{64}\\b")
+                expect(page.locator("[style]")).to_have_count(0)
+                self.assertEqual(page.locator("body").evaluate("el => getComputedStyle(el).overflowWrap"), "normal")
+                if width == 390:
+                    expect(page.get_by_label("Console page")).to_be_visible()
+                    expect(page.locator("nav > a").first).to_be_hidden()
+                    self.check_phone_bounds(page, width)
+                    for table in page.locator("table:visible").all():
+                        self.assertEqual(table.evaluate("el => getComputedStyle(el).display"), "block")
+                        self.assertEqual(table.locator(":scope > tbody > tr > td:visible").evaluate_all("""
+                            cells => cells.filter(cell => !cell.dataset.label ||
+                              getComputedStyle(cell, '::before').display !== 'block').length
+                        """), 0)
+        if width == 390:
+            page.get_by_label("Console page").select_option("/servers")
+            expect(page.locator("h1")).to_have_text("Servers")
+
+    def check_phone_bounds(self, page, width):
+        self.assertEqual(page.evaluate("""
+            () => [...document.querySelectorAll('body *')].flatMap(el => {
+              const box = el.getBoundingClientRect();
+              return box.width > innerWidth || box.right > innerWidth + 1
+                ? [el.tagName + ' ' + el.className] : [];
+            })
+        """), [])
+        self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+        for control in page.locator("button:visible, input:visible, main a:visible, "
+                                    "textarea:visible, select:visible, summary:visible").all():
+            box = control.bounding_box()
+            self.assertGreaterEqual(min(box["width"], box["height"]), 44, control.evaluate("el => el.outerHTML.slice(0, 180)") + str(box))
 
     def check_scenario(self, page, base, scenario, expect):
         for step in scenario["steps"]:
@@ -261,18 +431,24 @@ class DemoConsoleTests(unittest.TestCase):
                     page.locator(step["type"]["target"].removeprefix("css:")).fill(step["type"]["text"])
                 else:
                     expect(expected).to_have_count(0)
-                    page.get_by_text(step["click"], exact=True).filter(visible=True).first.click()
+                    target = step["click"]
+                    if target.startswith("css:"):
+                        page.locator(target[4:]).first.click()
+                    else:
+                        page.get_by_text(target, exact=True).filter(visible=True).first.click()
                 expect(expected).to_be_visible()
-                if step.get("click") == "fetch-archive":
+                if page.viewport_size["width"] == 390:
+                    self.check_phone_bounds(page, 390)
+                if step.get("click") == "css:.run-row > summary":
                     row = page.locator(".run-row[open]")
-                    expect(row.get_by_text("Capability tool reported an error.")).to_be_visible()
+                    expect(row.locator(".run-reason")).to_have_text("Tool reported an error")
                 if step.get("click") == "Open recording":
                     panel = page.locator("#recording-draft")
-                    expect(panel.get_by_role("row", name="FAILED", exact=False)).to_contain_text("DENIED")
+                    expect(panel.get_by_role("row", name="Failed", exact=False)).to_contain_text("Blocked")
                     expect(panel.get_by_role("row", name="queue", exact=False)).to_contain_text("Harbor support")
                     expect(panel.locator("pre code")).to_contain_text('tools.call("tickets.list-open", {"queue": "Harbor support"})')
                     self.check_times(panel, 2)
-                if step.get("type") or step.get("click") == "Approve":
+                if step.get("type") or "data-worklet-action" in step.get("click", ""):
                     self.check_times(page.locator("#worklet-harbor-ticket-triage"), 1)
 
     def check_times(self, scope, minimum):

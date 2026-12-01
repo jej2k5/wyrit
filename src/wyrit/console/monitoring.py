@@ -262,7 +262,16 @@ def matching_runs(rows, filters, now):
             action.get("capability") == filters["capability"] for action in actions
         ):
             continue
-        if outcome == "WRITE_DENIED":
+        if outcome and outcome.startswith("run:"):
+            if run["outcome"] != outcome[4:]:
+                continue
+        elif outcome == "call:WRITE_DENIED":
+            if not any(write_denied(action) for action in actions):
+                continue
+        elif outcome and outcome.startswith("call:"):
+            if not any(action["outcome"] == outcome[5:] for action in actions):
+                continue
+        elif outcome == "WRITE_DENIED":
             if not any(write_denied(action) for action in actions):
                 continue
         elif outcome and run["outcome"] != outcome and not any(

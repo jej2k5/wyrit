@@ -7,7 +7,8 @@
     "max_debate_rounds": 4,
     "max_phase_minutes": 180,
     "max_daily_cost_usd": 100,
-    "max_consecutive_failures": 3
+    "max_consecutive_failures": 3,
+    "max_review_file_bytes": 250000
   },
   "operation_cost_usd": {
     "implementation": 2,
@@ -21,7 +22,10 @@
     "docs/REFERENCE_ARCHITECTURE.md",
     "docs/SECURITY_MODEL.md",
     "docs/EXECUTION_SEMANTICS.md",
-    "docs/DESIGN_PRINCIPLES.md"
+    "docs/DESIGN_PRINCIPLES.md",
+    "PRODUCT.md",
+    "DESIGN.md",
+    "docs/design/control-room-servers.html"
   ],
   "git": {
     "remote": "origin",
@@ -73,7 +77,9 @@
         "docs/REFERENCE_ARCHITECTURE.md",
         "docs/SECURITY_MODEL.md",
         "docs/EXECUTION_SEMANTICS.md",
-        "docs/DESIGN_PRINCIPLES.md"
+        "docs/DESIGN_PRINCIPLES.md",
+        "PRODUCT.md",
+        "DESIGN.md"
       ]
     },
     "arbiter": {
@@ -120,7 +126,8 @@
     "linux-docker": 41,
     "py311": 42,
     "app-tools": 46,
-    "cleanup": 47
+    "cleanup": 47,
+    "control-room": 51
   },
   "checkpoints": {
     "before_phases": [
@@ -837,6 +844,99 @@
         ],
         "merge_policy": "human"
       }
+    },
+    {
+      "number": 48,
+      "name": "Control room, part 1: the frame, Overview and Servers",
+      "prompt": "prompts/phases/phase-48-control-room-shell.md",
+      "skills": {
+        "implementer": [
+          "impeccable"
+        ],
+        "reviewer": [
+          "impeccable"
+        ]
+      },
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 49,
+      "name": "Control room, part 2: changing writes deliberately",
+      "prompt": "prompts/phases/phase-49-write-changes.md",
+      "skills": {
+        "implementer": [
+          "impeccable"
+        ],
+        "reviewer": [
+          "impeccable"
+        ]
+      },
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 50,
+      "name": "Control room, part 3: plain words and the remaining pages",
+      "prompt": "prompts/phases/phase-50-plain-words-pages.md",
+      "skills": {
+        "implementer": [
+          "impeccable"
+        ],
+        "reviewer": [
+          "impeccable"
+        ]
+      },
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 51,
+      "name": "Control room, part 4: phones, docs, demo and release notes",
+      "prompt": "prompts/phases/phase-51-phone-docs-release.md",
+      "skills": {
+        "implementer": [
+          "impeccable"
+        ],
+        "reviewer": [
+          "impeccable"
+        ]
+      },
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/demo/",
+          "docs/HANDOFF_PHASE_{phase}.md",
+          "docs/CONSOLE.md",
+          "docs/QUICKSTART.md",
+          "docs/RELEASING.md",
+          "README.md",
+          "CHANGELOG.md"
+        ],
+        "merge_policy": "human"
+      }
     }
   ],
   "demo": {
@@ -855,5 +955,8 @@
       1440,
       900
     ]
+  },
+  "skills": {
+    "impeccable": {}
   }
 }

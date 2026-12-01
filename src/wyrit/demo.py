@@ -1,7 +1,9 @@
 """Serve the real console with a temporary, offline host and fictional state."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import signal
 from tempfile import TemporaryDirectory
@@ -80,7 +82,9 @@ class FictionalServer:
 
     def dispatch(self, capability_id, args, *, deadline, admit):
         capability = next(tool for tool in self.capabilities if tool.id == capability_id)
-        if capability.classification == "write" and self.config.deny_writes:
+        tool = capability.adapter_metadata["tool_name"]
+        denied = self.config.capabilities.get(tool, {}).get("deny_writes", self.config.deny_writes)
+        if capability.classification == "write" and denied:
             raise CallError("DENIED", dispatched=False, audit_reason="WRITE_POLICY")
         if args != {} and (capability_id != "tickets.list-open" or args != TICKET_QUERY):
             raise CallError("INVALID_ARGUMENTS", dispatched=False)
@@ -106,6 +110,23 @@ class DemoHost(ConfiguredHost):
             self._update(slot, "connected", adapter=FictionalServer(server))
             CaptureStore(self.ledger_path).configure((server.name, server.namespace), 3600)
 
+    def reload(self, config):
+        # Configuration.apply uses this for the fictional write settings and for rollback.
+        if isinstance(config, Path):
+            config = load_config(config, resolve_environment=False)
+        with self._lock:
+            servers = {server.name: server for server in config.servers}
+            if servers.keys() != self._servers.keys():
+                raise ConfigError("Only write settings can be changed for demo servers.")
+            for name, slot in self._servers.items():
+                current = slot.config
+                unchanged = replace(servers[name], deny_writes=current.deny_writes,
+                                    capabilities=current.capabilities)
+                if unchanged != current:
+                    raise ConfigError("Only write settings can be changed for demo servers.")
+            for name, slot in self._servers.items():
+                slot.config = slot.adapter.config = servers[name]
+
     def scan(self, source, *, occurrences=False):
         # The demo can review only its bundled scripts. It never executes source.
         if source not in self.scripts:
@@ -119,7 +140,7 @@ class DemoHost(ConfiguredHost):
             raise ValueError("Use the bundled demo input schema.")
 
     def record_run(self, capability, *, recordings=None, session=None, worklet=None):
-        run_id = uuid4().hex
+        run_id = uuid4().hex + uuid4().hex
         arguments = TICKET_QUERY if capability == "tickets.list-open" else {}
         source = f'return await tools.call("{capability}", {json.dumps(arguments)});'
         self.scripts[source] = [capability]
@@ -137,6 +158,7 @@ class DemoHost(ConfiguredHost):
         reply = protocol.respond(protocol.envelope("call", call_id=1, capability=capability, args=arguments))
         reason = reply.get("code")
         outcome = "FAILED" if reason else "SUCCESS"
+        capture.annotate_actions(audit)
         capture.finish(audit, outcome)
         row = {"run_id": run_id, "started_at": started, "ended_at": time.time(),
                "outcome": outcome, "reason": None if reason == "DENIED" else reason, "actions": audit}
@@ -208,17 +230,38 @@ def stop_on_signal():
             signal.signal(number, handler)
 
 
+@contextmanager
+def demo_home(root):
+    paths = {name: str(root / folder) for name, folder in (
+        ("HOME", "home"), ("USERPROFILE", "home"), ("CODEX_HOME", "codex"),
+        ("CLAUDE_CONFIG_DIR", "claude"), ("APPDATA", "appdata"), ("XDG_CONFIG_HOME", "xdg"),
+    )}
+    for path in paths.values():
+        Path(path).mkdir(exist_ok=True)
+    prior = {name: os.environ.get(name) for name in paths}
+    os.environ.update(paths)
+    try:
+        yield
+    finally:
+        for name, value in prior.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def demo(args):
     with stop_on_signal():
         try:
             with TemporaryDirectory(prefix="wyrit-demo-") as temp:
-                path, host = seed_demo(Path(temp))
-                with ConsoleServer(path, host, args.port, demo=True) as server:
-                    address = f"http://127.0.0.1:{server.server_port}/"
-                    print(address, flush=True)
-                    if not args.no_open:
-                        webbrowser.open(address, new=2)
-                    server.serve_forever()
+                with demo_home(Path(temp)):
+                    path, host = seed_demo(Path(temp))
+                    with ConsoleServer(path, host, args.port, demo=True) as server:
+                        address = f"http://127.0.0.1:{server.server_port}/"
+                        print(address, flush=True)
+                        if not args.no_open:
+                            webbrowser.open(address, new=2)
+                        server.serve_forever()
         except KeyboardInterrupt:
             pass
     return 0

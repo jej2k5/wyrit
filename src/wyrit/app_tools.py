@@ -415,7 +415,8 @@ def app_inventories(config_path, config):
             # Inspect settings without opening downstream connections.
             cwd = candidates[0][3] if candidates else Path.cwd()
             imported = import_app_tools(config, app, cwd)
-            rows = [{"name": server.name, "source": server.source, "health": "not_used",
+            rows = [{"name": server.name, "source": server.source, "transport": server.transport,
+                     "health": "not_used",
                      "reason": None, "tools": [], "exposed": 0,
                      "credentials_in_app": bool(server.env or server.headers)}
                     for server in imported.servers if server.source

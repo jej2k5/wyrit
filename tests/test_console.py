@@ -64,6 +64,11 @@ class ConsoleTests(unittest.TestCase):
         with HTTPResponse(MemorySocket(socket.output.getvalue())) as response:
             response.begin()
             content = response.read()
+            cache = response.getheader("Cache-Control")
+            if path == "/assets/jetbrains-mono-latin.woff2":
+                self.assertRegex(cache, r"\bmax-age=[1-9]\d*\b")
+            else:
+                self.assertEqual(cache, "no-store")
             csp = response.getheader("Content-Security-Policy")
             self.assertIn("default-src 'none'", csp)
             self.assertIn("font-src 'self'", csp)
@@ -93,6 +98,10 @@ class ConsoleTests(unittest.TestCase):
         pages = (("/", "overview"), ("/servers", "servers"), ("/credentials", "credentials"),
                  ("/mcpxy", "mcpxy"), ("/capabilities", "capabilities"), ("/policy", "policy"),
                  ("/worklets", "worklets"), ("/runs", "monitor"), ("/monitor", "monitor"))
+        status, favicon, csp = self.request("/assets/favicon.svg")
+        self.assertEqual(status, 200)
+        self.assertIn(b"{w}", favicon)
+        self.assertIn("img-src 'self'", csp)
         for path, page in pages:
             status, content, csp = self.request(path)
             self.assertEqual(status, 200)
@@ -102,8 +111,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(content.count(f'nonce="{nonce}"'.encode()), 2)
         rail = re.search(rb'<nav aria-label="Console">(.*?)</nav>', self.request("/")[1], re.S)[1]
         self.assertEqual(re.findall(rb'href="([^"]+)"', rail),
-                         [b"/", b"/servers", b"/credentials", b"/mcpxy",
-                          b"/capabilities", b"/worklets", b"/runs"])
+                         [b"/", b"/servers", b"/credentials", b"/capabilities",
+                          b"/worklets", b"/runs", b"/mcpxy"])
         self.assertTrue(self.request("/assets/jetbrains-mono-latin.woff2")[1].startswith(b"wOF2"))
         self.assertEqual(self.request("/missing")[0], 404)
 
@@ -266,6 +275,8 @@ X-Desktop = { secret = "current" }
                 ("scope=review", ["r1", "r2"]),
                 ("period=today", ["r1", "r2", "r3", "r4"]),
                 ("period=today&outcome=SUCCESS", ["r1", "r4"]),
+                ("period=today&outcome=run%3ASUCCESS", ["r1", "r4"]),
+                ("period=today&outcome=call%3AUNKNOWN", ["r1"]),
                 ("period=today&outcome=WRITE_DENIED", ["r1"]),
                 ("period=hour&outcome=FAILED", ["r2"]),
                 ("period=hour&outcome=UNKNOWN", ["r1"]),
@@ -352,6 +363,9 @@ X-Desktop = { secret = "current" }
             for filters, ids in (
                 ({"outcome": "FAILED"}, ["Today-Match", "Guest-Denial"]),
                 ({"outcome": "UNKNOWN"}, ["Today-Match"]),
+                ({"outcome": "run:FAILED"}, ["Today-Match", "Guest-Denial"]),
+                ({"outcome": "call:FAILED"}, []),
+                ({"outcome": "call:DENIED"}, ["Today-Match", "Guest-Denial"]),
                 ({"outcome": "WRITE_DENIED"}, ["Today-Match"]),
                 ({"outcome": "SUCCESS"}, ["Older-Match"]),
                 ({"server": "alpha"}, ["Today-Match", "Older-Match"]),
@@ -379,15 +393,15 @@ X-Desktop = { secret = "current" }
         from playwright.sync_api import expect, sync_playwright
 
         pages = {
-            "/": "Nothing needs your attention.",
-            "/servers": "No downstream servers configured.",
-            "/credentials": "No credentials found.",
-            "/mcpxy": "No live checks recorded.",
-            "/capabilities": "No capabilities match.",
-            "/policy": "No capabilities match.",
-            "/worklets": "No worklets waiting for review.",
-            "/runs": "No recorded runs.",
-            "/monitor": "No recorded runs.",
+            "/": "Nothing needs your attention. Check Live activity for recent calls.",
+            "/servers": "No servers configured. Open Servers to add a server.",
+            "/credentials": "No credentials found. Use a store above to add a credential.",
+            "/mcpxy": "No live checks recorded. Save a pairing to run a live check.",
+            "/capabilities": "No tools match. Clear the search to see all tools.",
+            "/policy": "No tools match. Clear the search to see all tools.",
+            "/worklets": "No worklets waiting for review. Open Runs to save a worklet from a run.",
+            "/runs": "No recorded runs. Run a tool from your agent to see it here.",
+            "/monitor": "No recorded runs. Run a tool from your agent to see it here.",
         }
         base = "http://127.0.0.1:4790"
         self.enterContext(patch.object(self.host, "_ledger_path", self.directory / "empty-runs.jsonl"))
@@ -399,13 +413,15 @@ X-Desktop = { secret = "current" }
             status, body, csp = self.request(path, payload, token=browser_request.headers.get("x-wyrit-token"),
                                              origin=browser_request.headers.get("origin"))
             content_type = ("application/json" if path.startswith("/api/") else
-                            "font/woff2" if path.endswith(".woff2") else "text/html")
+                            "font/woff2" if path.endswith(".woff2") else
+                            "image/svg+xml" if path.endswith(".svg") else "text/html")
             route.fulfill(status=status, body=body, content_type=content_type,
                           headers={"Content-Security-Policy": csp})
 
         with (
             sync_playwright() as playwright,
-            getattr(playwright, os.environ["WYRIT_BROWSER_TEST"]).launch(timeout=10000) as browser,
+            (playwright.chromium.launch(channel="chrome", timeout=10000) if os.environ["WYRIT_BROWSER_TEST"] == "chrome"
+             else getattr(playwright, os.environ["WYRIT_BROWSER_TEST"]).launch(timeout=10000)) as browser,
         ):
             page = browser.new_page(viewport={"width": 1024, "height": 768})
             page.set_default_timeout(5000)
@@ -413,7 +429,7 @@ X-Desktop = { secret = "current" }
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(base + "/")
-            page.get_by_label("Theme").select_option("dark")
+            page.get_by_role("radio", name="Use dark theme").click()
             for path, empty in pages.items():
                 with self.subTest(page=path):
                     page.goto(base + path)
@@ -434,7 +450,7 @@ X-Desktop = { secret = "current" }
                         if not control.is_visible():
                             continue
                         expect(control).to_have_accessible_name(re.compile(r"\S"))
-                        if control.is_enabled() and control.evaluate("(el) => el.tagName !== 'SUMMARY'"):
+                        if control.is_enabled() and control.evaluate("(el) => el.tagName !== 'SUMMARY' && el.getAttribute('role') !== 'radio'"):
                             self.assertGreaterEqual(control.evaluate("(el) => el.tabIndex"), 0)
             page.goto(base + "/")
             page.get_by_role("link", name="Runs today: 0").click()
@@ -452,139 +468,91 @@ X-Desktop = { secret = "current" }
                                        "outcome": "FAILED", "reason": "The tool returned an error.",
                                        "actions": [{"capability": "peer." + "x" * 190, "outcome": "UNKNOWN"}]})
             CaptureStore(self.host.ledger_path).save_source(run_id, source, set(), {})
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.goto(base + "/")
+            expect(page.locator(".activity-row .call-chip").first).to_be_visible()
+            self.assertEqual(page.locator(".activity-row :is(time, .call-chip)").evaluate_all(
+                r"""elements => elements.map(element => {
+                  const range = document.createRange();
+                  range.selectNodeContents(element);
+                  return !element.textContent.includes("\\n") && range.getClientRects().length === 1;
+                })"""), [True, True])
+            page.set_viewport_size({"width": 1024, "height": 768})
             page.goto(base + "/runs?q=" + run_id)
             summary = page.locator(".run-row > summary")
-            expect(summary).to_have_accessible_name(re.compile("FAILED"))
+            expect(summary).to_have_accessible_name(re.compile("Failed"))
             summary.focus()
             page.keyboard.press("Enter")
             expect(page.locator(".run-source:visible")).to_have_text(source)
-            expect(page.locator(".run-row table")).to_contain_text("UNKNOWN")
+            expect(page.locator(".run-row table")).to_contain_text("Outcome unknown")
             expect(page.get_by_text("The tool returned an error.")).to_be_visible()
-            expect(page.get_by_role("link", name="Open ledger record r1")).to_be_visible()
+            expect(page.get_by_role("link", name="Run record r1")).to_be_visible()
             self.assertEqual(page.locator("html").evaluate("(el) => el.scrollWidth"), 1024)
 
             page.route(base + "/api/overview", lambda route: route.abort())
             page.goto(base + "/")
-            expect(page.get_by_role("status").filter(has_text="Could not reach the console.")).to_be_visible()
+            expect(page.locator("#announcement")).to_have_text("Could not reach the console. Try again.")
+            expect(page.locator("#message")).to_be_visible()
             self.assertEqual(errors, [])
 
-    def test_overview_renders_empty_state_and_machine_text(self):
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
+    def test_control_room_rendering_and_refresh(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
-        script = r"""
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-class Element {
-  children = [];
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
-  setAttribute(name, value) { this[name] = value; }
-}
-const panels = new Map();
-const document = {
-  createElement: () => new Element(),
-  getElementById(id) {
-    if (!panels.has(id)) panels.set(id, new Element());
-    return panels.get(id);
-  },
-};
-const code = fs.readFileSync(process.argv[2], "utf8");
-const context = vm.createContext({document, URLSearchParams, health: status => status, outcome: value => value,
-  timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: ""});
-const node = code.slice(code.indexOf("function node("), code.indexOf("function message("));
-const render = code.slice(code.indexOf("function setNavCount("), code.indexOf("let overviewSnapshot"));
-vm.runInContext(node + render, context);
-const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, worklets_waiting: 0};
-const data = {headlines, attention: [], servers: [], last_runs: []};
-context.renderOverview(data);
-assert.equal(panels.get("headlines").children.length, 4);
-for (const [id, text] of [
-  ["needs-you", "Nothing needs your attention."],
-  ["overview-servers", "No downstream servers configured."],
-  ["overview-runs", "No recorded runs."],
-]) {
-  const empty = panels.get(id).children[0];
-  assert.equal(empty.textContent, text);
-  assert.ok(!empty.hidden && empty["aria-hidden"] !== "true");
-  assert.equal(empty.role, "status");
-  assert.equal(empty["aria-label"], text);
-}
-
-const counters = code.slice(code.indexOf("const healthStates ="), code.indexOf("function renderServers()"));
-vm.runInContext(`let state = {servers: [], app_servers: [
-  {health: "connected"}, {health: "connecting"}, {health: "down"},
-]};` + counters, context);
-context.renderHealth();
-const healthCounts = () => panels.get("health").children.map(item => item.children[1].textContent);
-assert.deepEqual(healthCounts(), ["Connected 1", "Connecting 1", "Pending reload 0", "Down 1", "Disabled 0"]);
-vm.runInContext('state.app_servers = [{health: "not_used"}]', context);
-context.renderHealth();
-assert.ok(healthCounts().includes("Not used yet 1"));
-assert.ok(!healthCounts().includes("Connected 0"));
-const strip = () => panels.get("headlines").children[0].children[1].children[0].textContent;
-Object.assign(headlines, {connected: 1, total: 3, not_used: 0, exposed: 6});
-context.renderOverview(data);
-assert.equal(strip(), "1 connected · 6 exposed capabilities");
-Object.assign(headlines, {connected: 0, total: 3, not_used: 3, exposed: 0});
-context.renderOverview(data);
-assert.equal(strip(), "Not used yet");
-vm.runInContext('state.app_servers = [{health: "not_running"}]', context);
-context.renderHealth();
-assert.ok(healthCounts().includes("Not running 1"));
-Object.assign(headlines, {connected: 0, total: 3, not_used: 0, not_running: 3, exposed: 0});
-context.renderOverview(data);
-assert.equal(strip(), "0 connected · 0 exposed capabilities · 3 not running");
-const previous = context.health("not_running", undefined, 100);
-const [glyph, label] = previous.children;
-assert.equal(label.textContent, "Not running (last seen 100)");
-assert.ok(!previous.hidden && !label.hidden && label["aria-hidden"] !== "true");
-assert.equal(glyph["aria-hidden"], "true");
-assert.equal(previous.role, "group");
-assert.equal(previous["aria-label"], label.textContent);
-
-context.table = (headers, rows) => rows;
-data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
-data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
-data.attention.push(
-  {kind: "server", name: "Peer", refs: ["h1"]},
-  {kind: "worklet", name: "review-me", state: "pending"},
-  {kind: "credential", name: "KEY_NAME", state: "Missing", servers: ["Peer", "Second peer"]},
-  {kind: "mcpxy"},
-  {kind: "writes", refs: ["r1"]},
-  {kind: "failure", refs: ["r1"]},
-  {kind: "unknown", refs: ["r1"]},
-);
-headlines.success_rate = 0.5;
-context.renderOverview(data);
-const [[name, target]] = panels.get("overview-servers").children[0];
-assert.equal(name, "Peer");
-assert.equal(target.textContent, "HTTP");
-assert.equal(target.className, undefined);
-assert.equal(target.children[0].className, "mono");
-const [[run, , sequence]] = panels.get("overview-runs").children[0];
-assert.equal(run.href, "/runs?q=run-one");
-assert.equal(sequence.textContent, "peer.read");
-assert.equal(sequence.className, "mono");
-const entries = panels.get("needs-you").children[0].children;
-const [sentence] = entries[0].children;
-assert.equal(sentence.textContent, "Peer is down.");
-assert.equal(sentence.className, undefined);
-assert.deepEqual(entries.flatMap(row => row.children.at(-1).children.map(link => link.href)), [
-  "/runs?server=Peer", "/runs?worklet=review-me", "/runs?server=Peer", "/runs?server=Second+peer",
-  "/runs?server=mcpxy-pairing", "/runs?period=today&outcome=WRITE_DENIED",
-  "/runs?period=hour&outcome=FAILED", "/runs?period=hour&outcome=UNKNOWN",
-]);
-assert.deepEqual(panels.get("headlines").children.flatMap(card =>
-  card.children.slice(1).flatMap(detail => detail.children.map(link => link.href))), [
-  "/runs?scope=connected", "/runs?period=today", "/runs?period=today&outcome=SUCCESS",
-  "/runs?period=today&outcome=WRITE_DENIED", "/runs?scope=review",
-]);
-"""
-        result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
+        script = Path(__file__).with_name("control_room.cjs")
+        result = subprocess.run(["node", str(script), str(asset)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        css = asset.with_suffix(".css").read_text()
-        self.assertRegex(css, r"body\s*\{[^}]*font:[^}]*system-ui")
-        self.assertIn(".mono, pre, code { font-family: var(--mono); }", css)
+
+    def test_control_room_contrast_and_csp(self):
+        from math import cos, radians, sin
+
+        def luminance(value):
+            if value.startswith("#"):
+                rgb = [int(value[index:index+2], 16) / 255 for index in (1, 3, 5)]
+                return sum(weight * (channel / 12.92 if channel <= .04045 else
+                                     ((channel + .055) / 1.055) ** 2.4)
+                           for weight, channel in zip((.2126, .7152, .0722), rgb))
+            lightness, chroma, hue = map(float, value.split())
+            a, b = chroma * cos(radians(hue)), chroma * sin(radians(hue))
+            l = (lightness + .3963377774 * a + .2158037573 * b) ** 3
+            m = (lightness - .1055613458 * a - .0638541728 * b) ** 3
+            s = (lightness - .0894841775 * a - 1.2914855480 * b) ** 3
+            rgb = (4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+                   -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+                   -.0041960863 * l - .7034186147 * m + 1.7076147010 * s)
+            return sum(weight * max(0, min(1, channel))
+                       for weight, channel in zip((.2126, .7152, .0722), rgb))
+
+        def contrast(first, second):
+            low, high = sorted(map(luminance, (first, second)))
+            return (high + .05) / (low + .05)
+
+        assets = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets"
+        css = (assets / "console.css").read_text()
+        themes = re.findall(r"color-scheme:\s*(light|dark);([^}]+)", css)
+        self.assertEqual([theme for theme, _ in themes], ["light", "dark", "dark"])
+        shared = {}
+        for theme, block in themes:
+            values = shared | dict(re.findall(r"--([\w-]+): oklch\(([^)]+)\)", block))
+            if theme == "light":
+                shared = values
+            else:
+                expected = dict(base="#11100e", panel="#191815", raised="#211f1c", line="#3a3732",
+                                ink="#f1eee8", muted="#b9b3a8", accent="#4cb8c9",
+                                ok="#5fc27a", warn="#e3b341", error="#ef7a68", denied="#c58af0")
+                expected["accent-strong"] = "#2f8f9e"
+                colors = dict(re.findall(r"--([\w-]+): (#[\da-f]{6})", block))
+                self.assertEqual({key: colors.get(key) for key in expected}, expected)
+                values.update(colors)
+            for foreground, reference in re.findall(r"--([\w-]+): var\(--([\w-]+)\)", block):
+                if reference in values:
+                    values[foreground] = values[reference]
+            for token in ("ink", "muted", "accent", "ok", "warn", "error", "denied", "control-border"):
+                for surface in ("base", "panel") if token == "control-border" else ("base", "panel", "raised"):
+                    with self.subTest(theme=theme, token=token, surface=surface):
+                        minimum = 3 if token == "control-border" else 4.5
+                        self.assertGreaterEqual(contrast(values[token], values[surface]), minimum)
+        for name in ("index.html", "console.js"):
+            self.assertNotRegex((assets / name).read_text(), r"\bstyle\s*=")
 
     def test_legacy_store_and_ledger_appear_as_worklets(self):
         self.assertEqual(self.request("/recipes", location="/worklets")[0], 301)
@@ -760,6 +728,45 @@ assert.deepEqual(panels.get("headlines").children.flatMap(card =>
         self.assertEqual(self.host.ids, ())
         self.assertEqual(json.loads(self.request("/api/state")[1])["servers"][0]["health"], "disabled")
         self.assertEqual(self.change("remove", name="peer")[0], 200)
+
+    def test_write_policy_batch_and_undo_preserve_settings(self):
+        settings = {
+            "namespace": "peer", "transport": "http", "enabled": False,
+            "url": "https://peer.invalid/mcp", "expose": ["update", "delete"],
+            "capabilities": {"update": {"classification": "write", "deny_writes": True}},
+        }
+        self.assertEqual(self.change("save", name="peer", settings=settings)[0], 200)
+        original = self.path.read_bytes()
+        revision = json.loads(self.request("/api/state")[1])["revision"]
+
+        def apply(changes, revision=revision):
+            return self.change("write_policies", name="peer", revision=revision, changes=changes)
+
+        for invalid in ({"tool": "delete", "deny_writes": 1}, {"tool": "other", "deny_writes": False}):
+            self.assertEqual(apply([{"tool": "update", "deny_writes": False}, invalid])[0], 400)
+            self.assertEqual(self.path.read_bytes(), original)
+
+        status, result, _ = apply([
+            {"tool": "update", "deny_writes": False},
+            {"tool": "delete", "deny_writes": False},
+        ])
+        self.assertEqual(status, 200)
+        enabled = tomllib.loads(self.path.read_text())["servers"]["peer"]
+        self.assertEqual(enabled, {**settings, "capabilities": {
+            "update": {"classification": "write", "deny_writes": False},
+            "delete": {"deny_writes": False},
+        }})
+        undo = [{"tool": "update", "deny_writes": True}, {"tool": "delete", "deny_writes": None}]
+        self.assertEqual(apply(undo)[0], 400)
+        self.assertEqual(tomllib.loads(self.path.read_text())["servers"]["peer"], enabled)
+        self.assertEqual(apply(undo, json.loads(result)["revision"])[0], 200)
+        self.assertEqual(self.path.read_bytes(), original)
+
+        status, result, _ = apply([{"deny_writes": False}])
+        self.assertEqual(status, 200)
+        self.assertIs(tomllib.loads(self.path.read_text())["servers"]["peer"]["deny_writes"], False)
+        self.assertEqual(apply([{"deny_writes": None}], json.loads(result)["revision"])[0], 200)
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_header_secret_remains_in_environment(self):
         secret = "ghp_" + "x" * 36
@@ -941,63 +948,77 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 class Element {
+  dataset = {};
   children = [];
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
+  querySelectorAll() { return []; }
   setAttribute() {}
   addEventListener() {}
   scrollIntoView() { this.scrolled = true; }
 }
 const panels = {worklets: new Element(), health: new Element()};
-const document = {createElement: () => new Element(), getElementById: id => panels[id]};
+const document = {createElement: () => new Element(), createTextNode: String, getElementById: id => panels[id]};
 const stats = {runs: 2, success_rate: .5, last_run: 5, average_duration: 2};
 const source = "\n\treturn '<script>';  \n\n";
 const worklets = [
   ...["runnable", "rejected", "retired"].map(state => ({name: state, state, stats})),
   {name: "publisher", state: "stale", reason: "Capability peer.publish classification changed from read to write.",
-    description: "Publish the approved update.", revision: "current", source, input_schema: {type: "object"},
+    description: "Publish the approved update.", revision: "a".repeat(64), source, input_schema: {type: "object"},
     proposal: {proposed_by: "Agent", proposed_at: "2026-11-25T01:56:58.484846+00:00", source_run: {
       outcome: "SUCCESS", started_at: 1, ended_at: 4}},
     capabilities: {"peer.publish": {class: "read"}}, current_capabilities: {"peer.publish": {class: "write"}}, stats},
   ...["pending", "unapproved"].map(state => ({name: state, state, stats})),
-  {name: "pending-two", state: "pending", stats},
+  {name: "pending-two", state: "pending", revision: "b".repeat(64), stats,
+    capabilities: {}, current_capabilities: {"peer.missing": null}},
 ];
 const context = vm.createContext({document, titles: {worklets: "Worklets"},
   window: {location: {hash: "#worklet-publisher"}}, timeLabel: String, elapsed: value => value + " s",
   request: async () => ({worklets}), table: () => new Element(), capabilityName: value => value});
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
+const labels = code.slice(code.indexOf("const labels"), code.indexOf("const healthStates"));
+const buttons = code.slice(code.indexOf("function rowButton("), code.indexOf("function writeState("));
 const date = code.slice(code.indexOf("function localMinute("), code.indexOf("function capabilityName("));
-const render = code.slice(code.indexOf("async function renderWorklets("),
+const render = code.slice(code.indexOf("let workletLinkHandled"),
   code.indexOf("document.querySelector('[data-target=\"worklets\"]')"));
-vm.runInContext(elements + date + render + "renderWorklets();", context).then(() => {
+vm.runInContext(elements + labels + buttons + date + render + "renderWorklets();", context).then(() => {
   assert.deepEqual(panels.health.children.map(child => child.textContent),
     ["Approved 1", "Pending 2", "Unapproved 1", "Stale 1", "Rejected 1", "Retired 1", "Needs review 4"]);
   const [queue, library] = panels.worklets.children;
   const [heading, review] = queue.children;
   assert.equal(heading.textContent, "Review queue");
   assert.equal(review.id, "worklet-publisher");
-  assert.equal(review.open, true);
+  const [details, actions] = review.children;
+  assert.equal(details.open, true);
   assert.equal(review.scrolled, true);
-  const [summary] = review.children;
+  const [summary] = details.children;
   const [fields] = summary.children;
   assert.deepEqual(fields.children.map(child => child.textContent), [
-    "publisher", "Stale", "Capability peer.publish classification changed from read to write.",
-    "Publish the approved update.", "Proposed by Agent on ", "peer.publish (write)",
-    "Source run SUCCESS · ",
+    "publisher", "Stale", "Tool peer.publish can now change things. Review the changes before approving it again.",
+    "Publish the approved update.", "Proposed by Agent on ", "peer.publish (Can change things)",
+    "Source run Succeeded · ",
   ]);
   const [proposedAt] = fields.children[4].children;
   assert.equal(proposedAt.title, worklets[3].proposal.proposed_at);
   assert.equal(proposedAt.textContent, new Date(proposedAt.title).toLocaleString(undefined, {
     dateStyle: "short", timeStyle: "short",
   }));
-  assert.equal(review.children.find(child => child.className === "run-source").textContent, source);
+  const code = details.children.find(child => child.className === "run-source").children[0];
+  assert.equal(code.children.map(child => child.textContent ?? child).join(""), source);
+  assert.deepEqual(actions.children.slice(1).map(child => child.textContent), ["Approve", "Reject"]);
+  assert.equal(details.children.find(child => child.textContent === "Revision ").children[0].textContent, "aaaaaaaa");
+  const [closed, visibleActions] = queue.children.at(-1).children;
+  assert(!closed.open);
+  assert(visibleActions.children[1].disabled);
+  assert.equal(visibleActions.children[3].textContent, "A tool this worklet needs is not available.");
   assert.equal(library.children[0].textContent, "Library");
-  assert.deepEqual(library.children[1].children[0].children[0].children.map(child => child.textContent),
+  assert.deepEqual(library.children[1].children[0].children[0].children[0].children.map(child => child.textContent),
     ["runnable", "Approved", "2 runs · 50.0% succeeded", "Last run ", "Average duration 2 s"]);
 }).catch(error => { console.error(error); process.exitCode = 1; });
 """
-        subprocess.run(["node", "-", str(asset)], input=script, text=True, check=True, capture_output=True)
+        result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for the feed rendering test")
     def test_run_rows_and_demo_recording_render(self):
@@ -1020,7 +1041,7 @@ class Element {
     for (const child of children) if (child instanceof Element) child.parent = this;
     this.children.push(...children);
   }
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   scrollIntoView() {}
   addEventListener(type, listener) { this.listeners[type] = listener; }
@@ -1041,18 +1062,21 @@ const document = {
 };
 const context = vm.createContext({document, URLSearchParams, setTimeout() {}, clearTimeout() {}});
 const code = fs.readFileSync(process.argv[2], "utf8");
+const labels = code.slice(code.indexOf("const labels"), code.indexOf("const healthStates"));
+const sourceCode = code.slice(code.indexOf("function sourceCode("), code.indexOf("function renderWorkletRows("));
 const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
 const monitoring = code.slice(code.indexOf("let monitorEpoch"), code.indexOf("function renderMonitoring("));
-vm.runInContext(node + monitoring + `
+vm.runInContext(node + labels + sourceCode + monitoring + `
   function table(headers, rows) { const table = node("table"); table.rows = rows; return table; }
   saveSourceForm = () => node("form");
 `, context);
-const row = vm.runInContext(`
+const entry = vm.runInContext(`
   runCard({ref: "r1", record: {
     run_id: "abcdef0123456789", started_at: 1, ended_at: 2, outcome: "SUCCESS",
     actions: [{capability: "peer.sample_tool", outcome: "SUCCEEDED"}],
   }}, {text: "  const a = 1;", remaining_seconds: 60})
 `, context);
+const [select, row] = entry.children;
 assert.equal(row.tag, "details");
 assert.equal(row.open, false);
 const [summary] = row.children;
@@ -1062,9 +1086,14 @@ assert.equal(fields.children[2].textContent, "sample_tool");
 assert.equal(fields.children[4].textContent, "abcdef01");
 assert.equal(fields.children[4].className, "mono");
 assert.equal(fields.children[1].children[1].className, undefined);
-assert.equal(fields.children[5].textContent, "  const a = 1;");
-assert.equal(fields.children[1].children[1].textContent, "SUCCESS");
-summary.children[1].click();
+assert.equal(fields.children.length, 5);
+assert.equal(fields.children[1].children[1].textContent, "Succeeded");
+assert.equal(summary["aria-label"], "1970-01-01T00:00:02.000Z, Succeeded, sample_tool, 1 s, run abcdef01");
+assert(!summary.contains(select));
+assert(!fields.children[0].textContent.includes("\n"));
+assert.equal(context.elapsed(.0008), "0.8 ms");
+assert.equal(context.elapsed(1.2), "1.2 s");
+select.click();
 assert.equal(row.open, false);
 fields.children[2].click();
 assert.equal(row.open, true);
@@ -1074,12 +1103,12 @@ const failed = vm.runInContext(`
     actions: [{capability: "tickets.fetch-archive", outcome: "FAILED", code: "TOOL_ERROR"}],
   }}, null)
 `, context);
-assert.equal(failed.open, false);
-failed.click();
-assert.equal(failed.open, true);
-const [[, , status]] = failed.children.find(child => child.tag === "table").rows;
-assert.deepEqual(Array.from(status.children.slice(2), child => child.textContent),
-  ["TOOL_ERROR", "Capability tool reported an error."]);
+const failure = failed.children[1];
+assert.equal(failure.open, false);
+failure.click();
+assert.equal(failure.open, true);
+const [[, , status]] = failure.children.find(child => child.tag === "table").rows;
+assert.deepEqual(Array.from(status.children, child => child.textContent), ["Failed", "Tool reported an error"]);
 const result = JSON.parse(process.argv[3]);
 context.result = result;
 vm.runInContext("showRecording(result);", context);
@@ -1096,18 +1125,30 @@ for (const [element, key] of [[started, "started_at"], [stopped, "closed_at"]]) 
 assert.equal(complete.textContent, "Complete");
 const [steps, inputs] = panel.children.filter(child => child.tag === "table");
 assert.equal(steps.rows[0][3], "Kept");
-assert.equal(steps.rows[1][1].textContent, "FAILED");
-assert.equal(steps.rows[1][2].children[0].textContent, "tickets.close-ticket DENIED");
+assert.equal(steps.rows[1][1].textContent, "Failed");
+assert.equal(steps.rows[1][1].children[0].textContent, result.recording.steps[1].run_id.slice(0, 8));
+assert.equal(steps.rows[1][2].children[0].textContent, "tickets.close-ticket Blocked");
 assert.equal(steps.rows[1][3], "Dropped");
 assert.deepEqual(Array.from(inputs.rows[0]), ["queue", '"Harbor support"', "1"]);
-assert.equal(panel.children.find(child => child.tag === "pre").children[0].textContent, result.draft.source);
+assert.equal(panel.children.find(child => child.tag === "pre").children[0].children
+  .map(child => child.textContent ?? child).join(""), result.draft.source);
 const raw = panel.children.find(child => child.tag === "details");
 assert.equal(raw.open, false);
-assert.equal(raw.children[0].textContent, "Show raw data");
-assert.deepEqual(JSON.parse(raw.children[1].textContent), result);
+assert.equal(raw.children[0].textContent, "Show recording details");
+const rendered = JSON.parse(raw.children[1].textContent);
+assert.deepEqual(rendered.draft, result.draft);
+assert.equal(rendered.recording.steps[0].outcome, "Succeeded");
+assert.equal(rendered.recording.steps[1].calls[0].outcome, "Blocked");
+const missingId = "a".repeat(64);
+result.recording.missing_runs = result.draft.missing_runs = [missingId];
+vm.runInContext("showRecording(result);", context);
+const details = panel.children.find(child => child.tag === "details").children[1].textContent;
+assert(!details.includes(missingId));
+assert.equal(JSON.parse(details).draft.missing_runs[0], missingId.slice(0, 8));
 """
-        subprocess.run(["node", "-", str(asset), json.dumps(result)], input=script,
-                       text=True, check=True, capture_output=True)
+        rendered = subprocess.run(["node", "-", str(asset), json.dumps(result)], input=script,
+                                  text=True, capture_output=True)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
 
     def test_disabled_server_can_show_missing_header(self):
         settings = {
