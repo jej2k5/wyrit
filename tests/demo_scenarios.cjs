@@ -153,7 +153,8 @@ async function open(path) {
   };
   vm.runInNewContext(script, {
     document, window: {location}, location, fetch, URLSearchParams, Node: Element,
-    localStorage: {getItem() {}}, setTimeout() {}, clearTimeout() {}, setInterval() {},
+    localStorage: {getItem() { throw new Error("Storage blocked"); }},
+    setTimeout() {}, clearTimeout() {}, setInterval() {},
   });
   let settled;
   while (latestRequest !== settled) {

@@ -59,6 +59,45 @@ with (patch.object(ConsoleServer, "server_bind") as bind,
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"http://127.0.0.1:{PORT}/\n")
 
+    def test_demo_ignores_ambient_app_settings(self):
+        with TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / ".claude.json").write_text(json.dumps({
+                "mcpServers": {"ambient-claude-server": {"command": sys.executable}},
+            }))
+            code = """
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+from unittest.mock import patch
+
+from wyrit.console.__main__ import ConsoleServer
+
+real_home = Path(os.environ["HOME"])
+def check(server):
+    assert Path.home() != real_home
+    assert Path(os.environ["CODEX_HOME"]) != real_home
+    assert Path(os.environ["CLAUDE_CONFIG_DIR"]) != real_home
+    state = server.configuration.state()
+    assert [row["name"] for row in state["app_servers"]] == ["harbor-calendar"]
+    assert "ambient-claude-server" not in json.dumps(state)
+
+sys.argv = ["scripts/demo.py", "--port", "4790", "--no-open"]
+with (patch.object(ConsoleServer, "server_bind"),
+      patch.object(ConsoleServer, "server_activate"),
+      patch.object(ConsoleServer, "server_port", 4790, create=True),
+      patch.object(ConsoleServer, "serve_forever", check),
+      patch("wyrit.console.configuration.app_inventories", side_effect=AssertionError("Read app settings"))):
+    runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+            env = {**self.no_home_environment(), "HOME": temp, "USERPROFILE": temp,
+                   "CODEX_HOME": temp, "CLAUDE_CONFIG_DIR": temp}
+            result = subprocess.run([sys.executable, "-S", "-B", "-c", code], cwd=ROOT,
+                                    env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_seed_with_standard_library_only(self):
         code = """
 from pathlib import Path
@@ -162,6 +201,13 @@ class DemoConsoleTests(unittest.TestCase):
         self.assertEqual(set(servers), {"harbor-tickets", "cedar-crm"})
         self.assertTrue(all(server["health"] == "connected" for server in servers.values()))
         self.assertFalse(servers["cedar-crm"]["settings"]["deny_writes"])
+        effective_writes = {row["name"]: row["writable"] for row in overview["servers"]}
+        self.assertEqual(effective_writes, {
+            "harbor-tickets": [], "cedar-crm": ["add-note"], "harbor-calendar": [],
+        })
+        self.assertEqual([row["name"] for row in state["app_servers"]], ["harbor-calendar"])
+        self.assertTrue(any(row["classification"] == "read" for row in overview["activity"]))
+        self.assertTrue(any(row["write_blocked"] for row in overview["activity"]))
         monitor = self.runs()
         rows = [row["record"] for row in monitor["feed"]]
         actions = [action for row in rows for action in row["actions"]]

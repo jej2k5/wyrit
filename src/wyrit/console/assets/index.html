@@ -8,37 +8,79 @@
 <style nonce="@NONCE@">@STYLE@</style>
 </head>
 <body data-page="@PAGE@">
-<aside>
-  <div class="brand">Wyrit</div>
-  <nav aria-label="Console">
-    <a href="/" data-target="overview">Overview <span id="attention-count" class="nav-count mono" hidden></span></a>
-    <div class="section-label">Connect</div>
-    <a href="/servers" data-target="servers">Servers <span id="server-count" class="nav-count mono" hidden></span></a>
-    <a href="/credentials" data-target="credentials">Credentials</a>
-    <a href="/mcpxy" data-target="mcpxy">MCPxy</a>
-    <div class="section-label">Control</div>
-    <a href="/capabilities" data-target="capabilities">Capabilities and policy</a>
-    <a href="/worklets" data-target="worklets">Worklets</a>
-    <div class="section-label">Watch</div>
-    <a href="/runs" data-target="monitor">Runs</a>
-  </nav>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="status-line">
+  <strong class="brand">Wyrit</strong>
+  <div id="overall-state" class="state-pill muted" role="status">◐ Checking…</div>
+  <div id="status-facts" class="status-facts"></div>
+  <span class="live-marker muted">Live · updates every 5 s</span>
   <label class="theme">Theme
     <select id="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select>
   </label>
-</aside>
-<main>
-  <header><h1 id="title">Overview</h1><button id="reload" type="button" hidden>Reload file</button></header>
+</header>
+<nav aria-label="Console">
+  <a href="/" data-target="overview">Overview</a>
+  <a href="/servers" data-target="servers">Servers</a>
+  <a href="/credentials" data-target="credentials">Credentials</a>
+  <a href="/capabilities" data-target="capabilities">Tools and writes</a>
+  <a href="/worklets" data-target="worklets">Worklets</a>
+  <a href="/runs" data-target="monitor">Runs</a>
+  <a href="/mcpxy" data-target="mcpxy">MCPxy pairing</a>
+</nav>
+<main id="content" tabindex="-1">
+  <div class="page-heading"><h1 id="title">Overview</h1><div class="actions">
+    <button id="reload" type="button" hidden>Reload file</button>
+    <button class="primary" id="add" type="button" hidden>Add server</button>
+  </div></div>
   <div id="health" class="health" hidden aria-label="Server health"></div>
   <p id="message" role="status" aria-live="polite" hidden></p>
-  <section id="overview" hidden>
-    <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
-    <h2>Needs you</h2>
-    <div id="needs-you"></div>
-    <h2>Servers</h2>
-    <div id="overview-servers"></div>
-    <h2>Last five runs</h2>
-    <div id="overview-runs"></div>
-  </section>
+  <div id="control-room" class="control-room" hidden>
+    <div>
+      <section id="overview" hidden>
+        <h2>Needs you</h2>
+        <div id="needs-you"></div>
+        <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
+        <h2>Servers</h2>
+        <div id="overview-servers"></div>
+      </section>
+      <section id="servers" hidden>
+        <div id="server-list"></div>
+        <dialog id="remove-server" aria-labelledby="remove-server-title"></dialog>
+        <form id="editor" hidden>
+          <h2 id="editor-title">Server settings</h2>
+          <div class="fields">
+            <label>Name<input name="name" required></label>
+            <label>Tool name prefix<input name="namespace" required></label>
+            <label>How it connects<select name="transport"><option value="http">Web address</option><option value="stdio">Local program</option></select></label>
+            <label class="http">Web address<input class="mono" name="url" type="url"></label>
+            <label class="stdio" hidden>Executable<input class="mono" name="command"></label>
+            <label class="stdio" hidden>Arguments (JSON list)<textarea class="mono" name="args" rows="2"></textarea></label>
+            <fieldset class="http wide">
+              <legend>Header references</legend>
+              <div id="header-rows"></div>
+              <button id="add-header" type="button">Add header</button>
+            </fieldset>
+            <label class="wide">Tools agents see ("all" or a JSON list of tool names)<input class="mono" name="expose" required></label>
+            <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
+          </div>
+          <div class="actions">
+            <button id="test" type="button">Test connection</button>
+            <button class="primary" type="submit">Save server</button>
+            <button id="cancel" type="button">Cancel</button>
+          </div>
+          <p id="editor-message" role="status" aria-live="polite" hidden></p>
+        </form>
+      </section>
+    </div>
+    <aside class="activity" aria-labelledby="activity-title">
+      <div class="page-heading">
+        <h2 id="activity-title">Live activity</h2>
+        <button id="pause-activity" type="button" aria-pressed="false">Pause</button>
+      </div>
+      <div id="overview-runs"></div>
+      <a href="/runs">All runs</a>
+    </aside>
+  </div>
   <section id="credentials" hidden>
     <div class="toolbar"><h2>Stores</h2><button id="refresh-credentials" type="button">Refresh page</button></div>
     <div id="credential-stores"></div>
@@ -59,34 +101,6 @@
       was unchanged. Keep header values out of your notes.</p>
   </section>
   <section id="worklets" hidden></section>
-  <section id="servers" hidden>
-    <div class="toolbar"><h2>Downstream servers</h2><button class="primary" id="add" type="button">Add server</button></div>
-    <div id="server-list"></div>
-    <form id="editor" hidden>
-      <h2 id="editor-title">Server settings</h2>
-      <div class="fields">
-        <label>Name<input name="name" required></label>
-        <label>Namespace<input name="namespace" required></label>
-        <label>Transport<select name="transport"><option value="http">HTTP</option><option value="stdio">Stdio</option></select></label>
-        <label class="http">Endpoint URL<input class="mono" name="url" type="url"></label>
-        <label class="stdio" hidden>Executable<input class="mono" name="command"></label>
-        <label class="stdio" hidden>Arguments (JSON list)<textarea class="mono" name="args" rows="2"></textarea></label>
-        <fieldset class="http wide">
-          <legend>Header references</legend>
-          <div id="header-rows"></div>
-          <button id="add-header" type="button">Add header</button>
-        </fieldset>
-        <label class="wide">Exposure ("all" or a JSON list of tool names)<input class="mono" name="expose" required></label>
-        <label class="check"><input type="checkbox" name="enabled"> Enabled</label>
-      </div>
-      <div class="actions">
-        <button id="test" type="button">Test connection</button>
-        <button class="primary" type="submit">Save server</button>
-        <button id="cancel" type="button">Cancel</button>
-      </div>
-      <p id="editor-message" role="status" aria-live="polite" hidden></p>
-    </form>
-  </section>
   <section id="capabilities" hidden>
     <div class="toolbar"><label>Search capabilities<input id="query" type="search" autocomplete="off"></label></div>
     <div id="catalog"></div>

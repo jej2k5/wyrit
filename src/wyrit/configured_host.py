@@ -491,12 +491,17 @@ class ConfiguredHost:
             source = slot.config.source
             if not source or _contains_secret(name, self._secrets) or contains_credential(name):
                 continue
+            live_tools = self._safe_capabilities(slot.known.values()) if slot.adapter and not stopped else ()
+            writable = {cap.id for cap in live_tools
+                        if cap.classification == "write" and not self._write_denied(slot, cap)}
             tools = [] if stopped else [{"name": cap.adapter_metadata["tool_name"], "classification": cap.classification,
+                      "can_write": cap.id in writable,
                       "destructive": (cap.adapter_metadata.get("annotations") or {}).get("destructiveHint") is True}
                      for cap in self._safe_capabilities(slot.discovered)
                      if not contains_credential(cap.adapter_metadata["tool_name"])]
-            exposed = len(self._safe_capabilities(slot.known.values())) if slot.adapter and not stopped else 0
-            rows.append({"name": name, "source": source, "health": "not_running" if stopped else slot.health.status,
+            exposed = len(live_tools)
+            rows.append({"name": name, "source": source, "transport": slot.config.transport,
+                         "health": "not_running" if stopped else slot.health.status,
                          "reason": None if stopped else slot.health.reason,
                          "credentials_in_app": bool(slot.config.env or slot.config.headers),
                          "tools": tools, "exposed": exposed})
@@ -761,6 +766,11 @@ class ConfiguredHost:
         with self._lock:
             return CapabilityRegistry(route[0] for route in self._routes().values())
 
+    @staticmethod
+    def _write_denied(slot, capability):
+        name = capability.adapter_metadata["tool_name"]
+        return slot.config.capabilities.get(name, {}).get("deny_writes", slot.config.deny_writes)
+
     def catalog(self, allowed):
         """Snapshot the agent-visible descriptors and effective write policy."""
         with self._lock:
@@ -768,11 +778,7 @@ class ConfiguredHost:
             for key, (capability, slot, _, _) in sorted(self._routes().items()):
                 if allowed is not None and key not in allowed:
                     continue
-                denied = False
-                if capability.classification == "write":
-                    name = capability.adapter_metadata["tool_name"]
-                    policy = slot.config.capabilities.get(name, {})
-                    denied = policy.get("deny_writes", slot.config.deny_writes)
+                denied = capability.classification == "write" and self._write_denied(slot, capability)
                 catalog.append((capability, denied))
             return tuple(catalog)
 

@@ -2,8 +2,8 @@
 
 const page = document.body.dataset.page;
 const workletLabel = "worklet";
-const titles = {overview: "Overview", servers: "Servers", credentials: "Credentials", mcpxy: "MCPxy",
-  capabilities: "Capabilities and policy", policy: "Capabilities and policy",
+const titles = {overview: "Overview", servers: "Servers", credentials: "Credentials", mcpxy: "MCPxy pairing",
+  capabilities: "Tools and writes", policy: "Tools and writes",
   monitor: "Runs", worklets: workletLabel[0].toUpperCase() + workletLabel.slice(1) + "s"};
 const token = document.querySelector('meta[name="wyrit-token"]').content;
 const editor = document.getElementById("editor");
@@ -36,6 +36,58 @@ function emptyState(text, className) {
   return element;
 }
 
+const operatorSelector = "a, button, summary, details, input, select, textarea, [tabindex]";
+
+function operatorControls(root) {
+  const occurrences = new Map();
+  return Array.from(root.querySelectorAll(operatorSelector), element => {
+    if (!element.dataset.key) {
+      const group = element.closest("[data-row-key], [id]");
+      const row = element.closest("tr");
+      const label = element.id || element.name || element.getAttribute("aria-label") ||
+        element.querySelector("summary")?.textContent || element.textContent;
+      const identity = JSON.stringify([group?.dataset.rowKey || group?.id,
+        row?.firstElementChild?.textContent, element.tagName, label]);
+      const index = occurrences.get(identity) ?? 0;
+      occurrences.set(identity, index + 1);
+      element.dataset.key = identity + ":" + index;
+    }
+    return element;
+  });
+}
+
+function keepOperatorPlace(root, render) {
+  const before = operatorControls(root);
+  const focused = before.find(element => element === document.activeElement);
+  const saved = new Map(before.map(element => [element.dataset.key, element]));
+  const x = window.scrollX;
+  const y = window.scrollY;
+  render();
+  for (const element of operatorControls(root)) {
+    const old = saved.get(element.dataset.key);
+    if (!old || old === element || old.tagName !== element.tagName) continue;
+    if (element.tagName === "DETAILS") element.open = old.open;
+    if (element.type === "checkbox" && !element.dataset.resetOnRender) {
+      element.checked = old.checked;
+      if (old.checked !== element.defaultChecked) element.dispatchEvent(new Event("change"));
+    } else if (["INPUT", "TEXTAREA"].includes(element.tagName) &&
+               element.type !== "file" && element.type !== "checkbox" && old.value !== old.defaultValue) {
+      element.value = old.value;
+    }
+    if (old === focused) {
+      element.focus({preventScroll: true});
+      if (old.selectionStart != null) {
+        element.setSelectionRange(old.selectionStart, old.selectionEnd, old.selectionDirection);
+      }
+    }
+  }
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+}
+
+function replaceView(root, ...children) {
+  keepOperatorPlace(root, () => root.replaceChildren(...children));
+}
+
 function table(headers, rows, empty) {
   if (!rows.length) return emptyState(empty, "prose muted");
   const table = node("table");
@@ -48,8 +100,9 @@ function table(headers, rows, empty) {
   const body = table.createTBody();
   for (const row of rows) {
     const tr = body.insertRow();
-    for (const item of row) {
+    for (const [index, item] of row.entries()) {
       const cell = tr.insertCell();
+      cell.dataset.label = headers[index];
       if (item instanceof Node) cell.append(item);
       else if (typeof item === "number") cell.append(node("span", item, "mono"));
       else cell.textContent = item;
@@ -92,7 +145,6 @@ async function refresh() {
     return;
   }
   state = await request("/api/state");
-  setNavCount("server-count", state.servers.length + (state.app_servers?.length ?? 0));
   renderHealth();
   if (page === "servers") renderServers();
   else {
@@ -109,7 +161,10 @@ async function renderMCPxy() {
 
   function field(label, input, value) {
     const wrapper = node("label", label);
-    if (value !== undefined) input.value = value;
+    if (value !== undefined) {
+      input.value = value;
+      if (input.tagName !== "SELECT") input.defaultValue = value;
+    }
     wrapper.append(input);
     return wrapper;
   }
@@ -149,14 +204,14 @@ async function renderMCPxy() {
     field("Upstream slug", upstream, pairing.upstream || ""),
     field("Credential store", store, pairing.store),
     field("Proxy credential name", secret, pairing.secret || ""));
-  pairForm.replaceChildren(node("h2", "Pair MCPxy"),
+  replaceView(pairForm, node("h2", "Pair MCPxy"),
     fields, save);
   if (!data.stores.length) pairForm.append(node("p", "Configure a credential store to pair MCPxy.", "muted"));
   pairForm.onsubmit = event => submit(event, () => ({action: "pair",
     base_url: base.value.trim(), upstream: upstream.value.trim(), store: store.value, secret: secret.value.trim(),
   }), "Saving pairing…");
 
-  document.getElementById("mcpxy-tools").replaceChildren(table(["Tool", "Classification"],
+  replaceView(document.getElementById("mcpxy-tools"), table(["Tool", "Classification"],
     data.tools.map(tool => [tool.name, tool.classification]),
     data.pairing ? "No tools discovered. Connection status is " + data.health + "." : "Save a pairing to discover tools."));
 
@@ -201,11 +256,15 @@ async function renderMCPxy() {
     const confirm = node("input");
     confirm.type = "checkbox";
     confirm.required = true;
+    confirm.dataset.resetOnRender = "true";
+    checkForm.oninput = event => {
+      if (event.target !== confirm) confirm.checked = false;
+    };
     const confirmation = field("I have verified that the selected write can safely be dispatched once.", confirm);
     confirmation.className = "check";
     const check = node("button", "Run live check", "primary");
     check.type = "submit";
-    checkForm.replaceChildren(node("h2", "Run a live check"),
+    replaceView(checkForm, node("h2", "Run a live check"),
       node("p", "Use a test upstream with read-only upstream credentials. Keep MCPxy's write deny policy enabled. Wyrit dispatches the selected write once and it may take effect if MCPxy allows it.", "prose"),
       read.fields, write.fields,
       confirmation, check);
@@ -216,19 +275,20 @@ async function renderMCPxy() {
 
   const report = document.getElementById("mcpxy-report");
   const latest = data.latest;
-  report.replaceChildren();
-  if (!latest) report.append(node("p", "No live checks recorded.", "muted"));
+  const rows = [];
+  if (!latest) rows.push(node("p", "No live checks recorded.", "muted"));
   if (data.pairing && !data.passed) {
-    report.append(node("p", "MCPxy pairing has not been checked live."));
+    rows.push(node("p", "MCPxy pairing has not been checked live."));
   }
   if (latest) {
-    report.append(node("p", new Date(latest.time * 1000).toLocaleString() + " · " + latest.url + " · " + latest.upstream));
-    report.append(table(["Step", "Status", "Evidence", "Wyrit run ID"],
+    rows.push(node("p", new Date(latest.time * 1000).toLocaleString() + " · " + latest.url + " · " + latest.upstream));
+    rows.push(table(["Step", "Status", "Evidence", "Wyrit run ID"],
       latest.steps.map((step, index) => {
         const id = latest.run_ids[["discovery", "read", "write", "guest"][index]];
         return [step.name, step.status, step.evidence, id ? runLink(id, {q: id}) : "—"];
       }), ""));
   }
+  replaceView(report, ...rows);
 }
 
 async function change(payload, target = "message") {
@@ -237,7 +297,7 @@ async function change(payload, target = "message") {
   message(payload.action === "test" ? "Testing connection…" : "Applying configuration…", target);
   try {
     const result = await request("/api/config", {revision: state.revision, ...payload});
-    if (payload.action !== "test") await refresh();
+    if (payload.action !== "test") await Promise.all([refresh(), refreshOverview()]);
     message(result.message, target);
     return true;
   } catch (error) {
@@ -279,86 +339,205 @@ function renderHealth() {
   for (const server of [...state.servers, ...(state.app_servers ?? [])]) {
     counts[server.health] = (counts[server.health] || 0) + 1;
   }
-  document.getElementById("health").replaceChildren(
-    ...Object.keys(healthStates).filter(status =>
-      !["not_used", "not_running"].includes(status) || counts[status])
-      .map(status => health(status, counts[status] ?? (counts.not_used ? undefined : 0)))
-  );
+  const strip = document.getElementById("health");
+  replaceView(strip, ...Object.keys(healthStates).filter(status => counts[status])
+    .map(status => health(status, counts[status])),
+    ...(counts.down ? [] : [node("span", "Nothing is down", "muted")]));
 }
 
-function renderServers() {
-  const rows = state.servers.map(server => {
-    const connection = node("div");
-    connection.append(health(server.health));
-    if (server.reason) connection.append(node("div", server.reason, "prose"));
-    const credentials = node("div");
-    for (const row of server.credentials) {
-      const link = node("a", (row.store ?? "Environment") + " · " + row.state);
-      link.href = "/credentials";
-      link.title = row.name;
-      credentials.append(node("div"));
-      credentials.lastChild.append(link);
+function rowButton(label, name, key, action, className) {
+  const control = button(label, action, className);
+  control.dataset.key = key;
+  control.setAttribute("aria-label", label + " " + name);
+  return control;
+}
+
+function writeState(names, total, changeControl) {
+  const block = node("div", undefined, "write-state " + (names.length ? "warn" : "ok"));
+  const icon = node("span", undefined, "write-lock");
+  icon.setAttribute("aria-hidden", "true");
+  const words = node("div");
+  const title = !names.length ? "Writes blocked" :
+    names.length === total ? "Writes allowed" :
+    "Writes allowed on " + names.length + " " + (names.length === 1 ? "tool" : "tools");
+  words.append(node("strong", title));
+  if (!names.length) words.append(node("small", "Read-only for every agent"));
+  else if (names.length <= 3) words.append(node("small", names.join(", "), "mono"));
+  block.append(icon, words);
+  if (changeControl) block.append(changeControl);
+  return block;
+}
+
+function serverCard(server, key, facts) {
+  const card = node("section", undefined, "server-card");
+  card.dataset.rowKey = key;
+  card.setAttribute("aria-label", server.name);
+  const main = node("div");
+  const transport = {http: "web address", stdio: "local program"}[server.transport ?? server.settings?.transport];
+  const connection = [server.source ? "from " + server.source : null, transport].filter(Boolean).join(" · ");
+  const heading = node("div", undefined, "actions");
+  heading.append(node("h3", server.name, "mono"), health(server.health, undefined, server.last_seen),
+    node("span", connection, "muted"));
+  main.append(heading);
+  if (facts) main.append(node("p", facts, "muted"));
+  if (server.reason) main.append(node("p", server.reason));
+  card.append(main);
+  return {card, main};
+}
+
+function removeServer(server) {
+  const dialog = document.getElementById("remove-server");
+  const title = node("h2", "Remove " + server.name + "?");
+  title.id = "remove-server-title";
+  const notice = node("p");
+  notice.id = "remove-server-message";
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const cancel = button("Cancel", () => dialog.close());
+  cancel.autofocus = true;
+  const remove = button("Remove " + server.name, async () => {
+    remove.disabled = true;
+    if (await change({action: "remove", name: server.name}, notice.id)) dialog.close();
+    remove.disabled = false;
+  }, "destructive");
+  const actions = node("div", undefined, "actions");
+  actions.append(cancel, remove);
+  dialog.replaceChildren(title, node("p", "Agents will lose access to this server and its tools."), actions, notice);
+  dialog.showModal();
+}
+
+function configuredServerCard(server) {
+  const key = "server:" + server.name;
+  const exposed = server.tools.filter(tool => tool.exposed);
+  const visible = exposed.length === server.tools.length && exposed.length
+    ? "all " + exposed.length : exposed.length + " of " + server.tools.length;
+  const count = server.tools.length === 1 ? " tool" : " tools";
+  const {card, main} = serverCard(server, key, "Agents see " + visible + count);
+  card.id = "server-" + server.name;
+  for (const credential of server.credentials) {
+    const link = node("a", credential.name + " · " + credential.state);
+    link.href = "/credentials";
+    main.append(link, node("br"));
+  }
+  const actions = node("div", undefined, "actions");
+  const more = node("details", undefined, "server-more");
+  const summary = node("summary", "More");
+  summary.setAttribute("aria-label", "More actions for " + server.name);
+  const enabled = server.settings.enabled !== false;
+  more.append(summary, rowButton(enabled ? "Disable" : "Enable", server.name, key + ":enabled",
+    () => change({action: "enabled", name: server.name, enabled: !enabled})),
+    rowButton("Remove", server.name, key + ":remove", () => removeServer(server)));
+  actions.append(rowButton("Edit", server.name, key + ":edit", () => openEditor(server)), more);
+  main.append(actions);
+
+  const controls = node("details", undefined, "server-tools write-controls");
+  controls.id = "writes-for-" + server.name;
+  controls.dataset.key = key + ":writes";
+  controls.open = "#" + encodeURIComponent(controls.id) === window.location.hash;
+  const controlTitle = node("summary", "Write controls for " + server.name);
+  controls.append(controlTitle);
+  const denied = server.settings.deny_writes !== false;
+  const options = [["deny", "Block writes"], ["allow", "Allow writes"]];
+  controls.append(policySelect("All writes for " + server.name, options, denied ? "deny" : "allow",
+    {name: server.name}));
+  for (const tool of exposed) {
+    const line = node("div", undefined, "actions");
+    line.append(capabilityName(tool.name));
+    if (tool.classification === "read") line.append(node("span", "Read-only tool"));
+    else if (tool.classification === "write") {
+      const override = server.settings.capabilities?.[tool.name]?.deny_writes;
+      line.append(policySelect(server.name + " " + tool.name + " writes",
+        [["inherit", "Same as server (" + (denied ? "blocked" : "allowed") + ")"], ...options],
+        override === undefined ? "inherit" : override ? "deny" : "allow", {name: server.name, tool: tool.name}));
     }
-    if (!server.credentials.length) credentials.textContent = "—";
-    const tools = node("div", server.tools.map(tool => tool.name).join(", ") || "—", "mono");
-    const actions = node("div", undefined, "actions");
-    const enabled = server.settings.enabled !== false;
-    actions.append(
-      button("Edit", () => openEditor(server)),
-      button(enabled ? "Disable" : "Enable", () => change({action: "enabled", name: server.name, enabled: !enabled})),
-      button("Remove", () => {
-        if (confirm("Remove " + server.name + "?")) change({action: "remove", name: server.name});
-      }),
-    );
-    return [server.name, connection, credentials, tools, actions];
+    controls.append(line);
+  }
+  const writable = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
+  const changeWrites = rowButton("Change", "writes for " + server.name, key + ":change", () => {
+    controls.open = true;
+    controlTitle.focus();
   });
-  for (const server of state.app_servers ?? []) {
-    const name = node("div", server.name);
-    name.append(node("div", "from " + server.source, "muted"));
-    const connection = node("div");
-    connection.append(health(server.health, undefined, server.last_seen));
-    if (server.reason) connection.append(node("div", server.reason, "prose"));
-    const tools = node("div");
-    const actions = node("div");
-    const markRead = names => change({action: "app_tools_read", name: server.name,
-      source: server.source, tools: names});
-    const selected = new Set();
-    const bulk = button("Mark the selected tools read-only", () => markRead([...selected]));
-    bulk.disabled = true;
-    let selectable = false;
-    for (const tool of server.tools) {
-      const row = node("div");
-      const label = node("label");
-      const canMark = tool.classification === "write" && !tool.destructive && !tool.marked_read;
-      if (canMark) {
-        selectable = true;
-        const checkbox = node("input");
-        checkbox.type = "checkbox";
-        checkbox.addEventListener("change", () => {
-          if (checkbox.checked) selected.add(tool.name);
-          else selected.delete(tool.name);
-          bulk.disabled = selected.size === 0;
-        });
-        label.append(checkbox);
-      }
-      const description = tool.classification === "read" ? "read-only" :
-        tool.marked_read && !tool.destructive ? "read-only after the app loads the change" : "write denied";
-      label.append(node("span", tool.name + " (" + description + ")"));
-      row.append(label);
-      if (canMark) row.append(button("Mark read-only", () => markRead([tool.name])));
-      tools.append(row);
-    }
-    if (selectable) actions.append(bulk);
-    if (!server.tools.length) tools.textContent = "—";
-    rows.push([name, connection, server.credentials_in_app ? "Set in " + server.source : "—", tools, actions]);
+  changeWrites.setAttribute("aria-controls", controls.id);
+  card.append(writeState(writable, server.write_tools, changeWrites), controls);
+  return card;
+}
+
+function appServerCard(server) {
+  const key = JSON.stringify(["app-server", server.source, server.name]);
+  const {card, main} = serverCard(server, key, "Change it in " + server.source + ".");
+  card.id = "app-server-" + server.source + "-" + server.name;
+  if (server.credentials_in_app) main.append(node("p", "Credentials set in " + server.source + ".", "muted"));
+  const controls = node("details", undefined, "server-tools");
+  controls.dataset.key = key + ":tools";
+  const controlTitle = node("summary", "Tools for " + server.name);
+  controls.append(controlTitle);
+  const markRead = tools => change({action: "app_tools_read", name: server.name, source: server.source, tools});
+  const selected = new Set();
+  const bulk = rowButton("Mark the selected tools read-only", "on " + server.name, key + ":bulk",
+    () => markRead([...selected]));
+  bulk.disabled = true;
+  let selectable = false;
+  for (const tool of server.tools) {
+    const row = node("div", undefined, "actions");
+    const label = node("label", undefined, "check");
+    label.append(node("span", tool.name + " · " + (tool.classification === "read" ? "Read-only tool" :
+      tool.marked_read && !tool.destructive ? "Read-only after the app loads the change" :
+      tool.can_write ? "Writes allowed" : "Writes blocked")));
+    if (tool.classification === "write" && !tool.destructive && !tool.marked_read) {
+      selectable = true;
+      const checkbox = node("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.key = key + ":select:" + tool.name;
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selected.add(tool.name);
+        else selected.delete(tool.name);
+        bulk.disabled = selected.size === 0;
+      });
+      label.append(checkbox);
+      row.append(label, rowButton("Mark read-only", tool.name + " on " + server.name, key + ":read:" + tool.name,
+        () => markRead([tool.name])));
+    } else row.append(label);
+    controls.append(row);
+  }
+  if (selectable) controls.append(bulk);
+  const writable = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
+  card.append(writeState(writable, server.tools.filter(tool => tool.classification === "write").length,
+    selectable ? rowButton("Change", "tools for " + server.name, key + ":change", () => {
+      controls.open = true;
+      controlTitle.focus();
+    }) : undefined));
+  if (server.tools.length) card.append(controls);
+  return card;
+}
+
+function appGroup(cards) {
+  const group = node("details", undefined, "app-servers");
+  group.dataset.key = "app-servers";
+  group.append(node("summary", "From your apps · " + cards.length + " " + (cards.length === 1 ? "server" : "servers")), ...cards);
+  return group;
+}
+
+let serverLinkHandled = false;
+function renderServers() {
+  const cards = state.servers.map(configuredServerCard);
+  const apps = (state.app_servers ?? []).map(appServerCard);
+  if (apps.length) {
+    const group = appGroup(apps);
+    group.open = apps.some(card => "#" + encodeURIComponent(card.id) === window.location.hash);
+    cards.push(group);
   }
   for (const policy of state.unused_app_policy ?? []) {
-    rows.push([policy.server, "Unused policy", "—",
-      policy.tool + (policy.classification === "read" ? " (read-only)" : " (write denied)"), "—"]);
+    cards.push(node("p", policy.server + " · " + policy.tool + " has an unused tool setting.", "muted"));
   }
-  document.getElementById("server-list").replaceChildren(
-    table(["Server", "Health", "Credential", "Tools", "Actions"], rows, "No downstream servers configured.")
-  );
+  replaceView(document.getElementById("server-list"), ...(cards.length ? cards : [
+    emptyState("No servers configured.", "muted"),
+  ]));
+  if (!serverLinkHandled) {
+    const target = [...document.querySelectorAll("#server-list .server-card, #server-list .write-controls")].find(
+      card => "#" + encodeURIComponent(card.id) === window.location.hash);
+    target?.scrollIntoView();
+    serverLinkHandled = Boolean(target);
+  }
 }
 
 async function changeCredential(revision, payload) {
@@ -431,6 +610,7 @@ function credentialForm(revision, payload, stores = []) {
   dialog.showModal();
 }
 
+let credentialLinkHandled = false;
 async function renderCredentials() {
   const data = await request("/api/credentials");
   const change = payload => changeCredential(data.revision, payload);
@@ -446,11 +626,12 @@ async function renderCredentials() {
     return [store.alias, store.type, store.writable ? "Writable" : "Read-only",
       store.available ? "Available" : store.reason, actions];
   }), "No credential stores configured.");
-  document.getElementById("credential-stores").replaceChildren(storesTable);
+  replaceView(document.getElementById("credential-stores"), storesTable);
   const rows = data.credentials.map(row => {
     const target = {store: row.store, name: row.name, field: row.field};
     const actions = node("div", undefined, "actions");
-    actions.append(button("Test", () => change({action: "test", ...target})));
+    const test = rowButton("Test", row.name, credentialFragment(row), () => change({action: "test", ...target}));
+    actions.append(test);
     const store = stores.get(row.store);
     if (store?.writable && store.available) {
       actions.append(button("Rotate", () => credentialForm(data.revision, {action: "rotate", ...target})),
@@ -474,9 +655,15 @@ async function renderCredentials() {
       uses, row.fingerprint ?? "—", row.updated ? timeLabel(Date.parse(row.updated) / 1000) : "—",
       status, tested, actions];
   });
-  document.getElementById("credential-list").replaceChildren(
+  replaceView(document.getElementById("credential-list"),
     table(["Credential", "Store", "Referencing servers", "Fingerprint", "Updated", "State", "Last test", "Actions"],
       rows, "No credentials found."));
+  if (!credentialLinkHandled && window.location.hash.startsWith("#credential-")) {
+    const link = operatorControls(document.getElementById("credential-list"))
+      .find(control => control.dataset.key === window.location.hash);
+    link?.focus();
+    credentialLinkHandled = Boolean(link);
+  }
 }
 
 function addHeader(name = "", reference = {}, presence = "") {
@@ -547,7 +734,7 @@ function syncTransport() {
 }
 
 function openEditor(server) {
-  editorTrigger = document.activeElement;
+  editorTrigger = document.activeElement.dataset.key;
   previous = server?.name ?? null;
   edited = server?.settings ?? {};
   editorRevision = state.revision;
@@ -566,7 +753,7 @@ function openEditor(server) {
   fields.expose.value = JSON.stringify(edited.expose ?? "all");
   fields.enabled.checked = edited.enabled !== false;
   syncTransport();
-  document.getElementById("editor-title").textContent = previous ? "Edit " + previous : "Add downstream server";
+  document.getElementById("editor-title").textContent = previous ? "Edit " + previous : "Add server";
   message("", "editor-message");
   editor.hidden = false;
   fields.name.focus();
@@ -645,7 +832,7 @@ function renderCatalog() {
       rows.push([descriptor, tool.classification || "Unknown", toggle]);
     }
   }
-  document.getElementById("catalog").replaceChildren(
+  replaceView(document.getElementById("catalog"),
     table(["Capability", "Class", "Exposure"], rows, "No capabilities match.")
   );
 }
@@ -679,19 +866,18 @@ function renderPolicy() {
         {name: server.name, tool: tool.name})]);
     }
   }
-  document.getElementById("policies").replaceChildren(
+  replaceView(document.getElementById("policies"),
     table(["Server", "Scope", "Writes"], rows, "Add a server to configure write allowances.")
   );
   const limits = document.getElementById("limits");
-  limits.replaceChildren(limitBlock("Global", null, state.limits.global, state.overrides));
-  for (const server of state.servers) {
-    limits.append(limitBlock(server.name, server.name, state.limits.servers[server.settings.namespace],
-      server.settings.limits ?? {}));
-  }
+  const blocks = state.servers.map(server => limitBlock(server.name, server.name,
+    state.limits.servers[server.settings.namespace], server.settings.limits ?? {}));
+  replaceView(limits, limitBlock("Global", null, state.limits.global, state.overrides), ...blocks);
 }
 
 function limitBlock(title, name, effective, overrides) {
   const form = node("form", undefined, "limit-block");
+  form.dataset.rowKey = JSON.stringify(["limits", name]);
   form.append(node("h3", title));
   const fields = {};
   const rows = Object.entries(effective).map(([key, limit]) => {
@@ -916,12 +1102,12 @@ function renderRecordingControls(sessions, recordings) {
   const goal = node("input");
   goal.placeholder = "Recording goal";
   goal.setAttribute("aria-label", "Recording goal");
-  controls.replaceChildren(button("Make a worklet", () => submit("record_selected", {
+  const children = [button("Make a worklet", () => submit("record_selected", {
     refs: [...document.querySelectorAll("#run-feed .run-select:checked")]
       .map(input => input.closest(".run-row").dataset.ref),
     epoch: monitorEpoch,
-  })));
-  if (sessions.length) controls.append(choose, name, goal,
+  }))];
+  if (sessions.length) children.push(choose, name, goal,
     button("Start recording", () => submit("start_recording", {
       session: choose.value, name: name.value, goal: goal.value,
     })), button("Stop recording", () => submit("stop_recording", {session: choose.value})));
@@ -933,10 +1119,11 @@ function renderRecordingControls(sessions, recordings) {
       option.value = recording.id;
       finished.append(option);
     }
-    controls.append(finished, button("Open recording", () => submit("read_recording", {
+    children.push(finished, button("Open recording", () => submit("read_recording", {
       recording: finished.value,
     })));
   }
+  replaceView(controls, ...children);
 }
 
 function runCard(row, preview) {
@@ -1079,7 +1266,7 @@ function renderMonitoring(data, requestedPaused, force) {
   if (data.feed_reset && (feed.contains(document.activeElement) || feed.querySelector("details[open]"))) return;
   if (reset) {
     for (const entry of feedSourceUpdates.values()) entry.dispose();
-    feed.replaceChildren();
+    replaceView(feed);
     feedStart = data.feed_start;
     feedCursor = feedStart;
     feedSourceUpdates.clear();
@@ -1127,7 +1314,7 @@ function renderMonitoring(data, requestedPaused, force) {
     attention.append(sources(item.refs, item.label));
   }
   if (data.health_record_error) attention.append(node("span", "Some health records could not be written.", "warn"));
-  status.replaceChildren(
+  replaceView(status,
     attention,
     strip.refs.length ? sources(strip.refs, serverHealthSummary(strip)) :
       node("span", serverHealthSummary(strip)),
@@ -1140,14 +1327,14 @@ function renderMonitoring(data, requestedPaused, force) {
     (capture.source_overrides ? capture.source_overrides + " source retention overrides. " : "") +
     (capture.payload_servers ? "Arguments and results on for " + capture.payload_servers + " servers." : "");
   const rate = value => (value * 100).toFixed(1) + "%";
-  document.getElementById("capability-stats").replaceChildren(table(
+  replaceView(document.getElementById("capability-stats"), table(
     ["Capability", "Calls", ...Object.keys(marks), "p50", "p95", "Sources"],
     data.capabilities.map(stats => [capabilityName(stats.capability), stats.calls, ...Object.keys(marks)
       .map(key => node("span", rate(stats.rates[key]), "mono")),
       node("span", elapsed(stats.p50), "mono"), node("span", elapsed(stats.p95), "mono"), sources(stats.refs)]),
     "No named calls in this window."
   ));
-  document.getElementById("server-history").replaceChildren(table(
+  replaceView(document.getElementById("server-history"), table(
     ["Server", "Connection history", "Reconnects", "Calls lost to drops"],
     Object.entries(data.servers).map(([name, server]) => {
       const history = node("details");
@@ -1173,7 +1360,7 @@ function renderMonitoring(data, requestedPaused, force) {
   const denials = data.denials.map(denial => [
     "Write denied", capabilityName(denial.capability), node("span", "Call " + denial.call, "mono"), "—", sourceLink(denial.ref),
   ]);
-  document.getElementById("policy-history").replaceChildren(table(
+  replaceView(document.getElementById("policy-history"), table(
     ["Event", "Limit or capability", "Scope", "Limit value", "Source"],
     [...limits, ...denials], "No recorded limit hits or write denials in this window."
   ));
@@ -1208,7 +1395,7 @@ async function refreshMonitoring(force = false) {
 
 async function renderCaptureSettings() {
   const data = await request("/api/config", {action: "capture_status"});
-  document.getElementById("capture-settings").replaceChildren(table(
+  replaceView(document.getElementById("capture-settings"), table(
     ["Server", "Generated code", "Arguments and results"],
     data.servers.map(server => {
       function controls(action, seconds, defaultMinutes, label) {
@@ -1251,12 +1438,6 @@ async function renderCaptureSettings() {
   ));
 }
 
-function setNavCount(id, count) {
-  const badge = document.getElementById(id);
-  badge.textContent = count;
-  badge.hidden = false;
-}
-
 function runsUrl(filters) {
   const query = new URLSearchParams(filters).toString();
   return query ? "/runs?" + query : "/runs";
@@ -1276,98 +1457,199 @@ function serverHealthSummary(counts) {
     (counts.not_running ? " · " + counts.not_running + " not running" : "");
 }
 
+function overallState(data, lost) {
+  if (lost) return ["×", "Lost contact with Wyrit", "error"];
+  const down = data?.servers.filter(server => server.health === "down").length ?? 0;
+  if (down) return ["×", down + (down === 1 ? " server down" : " servers down"), "error"];
+  const waiting = data?.attention.length ?? 0;
+  if (waiting) return ["◐", waiting === 1 ? "1 thing needs you" : waiting + " things need you", "warn"];
+  if (!data) return ["◐", "Checking…", "muted"];
+  return ["●", "All clear", "ok"];
+}
+
+function serverUrl({name, source}) {
+  const id = source ? "app-server-" + source + "-" + name : "server-" + name;
+  return "/servers#" + encodeURIComponent(id);
+}
+
+function credentialFragment({store, name, field}) {
+  return "#credential-" + encodeURIComponent(JSON.stringify([store, name, field ?? null]));
+}
+
+function renderStatus(data, lost = false) {
+  const [glyph, text, color] = overallState(data, lost);
+  const pill = document.getElementById("overall-state");
+  if (pill.dataset.state !== text) {
+    const icon = node("span", glyph, "glyph");
+    icon.setAttribute("aria-hidden", "true");
+    pill.className = "state-pill " + color;
+    pill.dataset.state = text;
+    pill.replaceChildren(icon, node("span", " " + text));
+  }
+  if (!data) return;
+  const connected = data.servers.filter(server => server.health === "connected");
+  const writable = connected.filter(server => server.writable?.length).length;
+  const facts = [
+    [connected.length, " servers connected"], [writable, " of " + connected.length + " can write"],
+    [data.attention.length, " waiting for you"],
+  ].map(([count, label]) => {
+    const fact = node("span", undefined, "muted");
+    fact.append(node("strong", count, "mono"), node("span", label));
+    return fact;
+  });
+  const last = data.last_runs[0]?.ended_at;
+  const lastRun = node("span", last == null ? "No runs yet" : "Last run ", "muted");
+  if (last != null) {
+    const date = new Date(last * 1000);
+    const units = [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]];
+    const age = Math.max(0, Math.floor(Date.now() / 1000 - last));
+    const [scale, unit] = units.find(([scale]) => age >= scale) ?? units.at(-1);
+    const relative = new Intl.RelativeTimeFormat(undefined, {numeric: "auto", style: "short"});
+    const time = node("time", relative.format(-Math.floor(age / scale), unit), "mono");
+    time.dateTime = date.toISOString();
+    time.title = date.toISOString();
+    time.setAttribute("aria-label", time.textContent + ". " + time.title);
+    lastRun.append(time);
+  }
+  replaceView(document.getElementById("status-facts"), ...facts, lastRun);
+}
+
+function attentionAction(item, values) {
+  const count = item.refs?.length;
+  const runs = count === 1 ? "run" : "runs";
+  switch (item.kind) {
+    case "server":
+      return [item.name + " is down.", "View server", serverUrl(item)];
+    case "credential":
+      return [item.state === "Never tested" ? "The " + item.name + " credential has never been tested." :
+        "The " + item.name + " credential needs attention.", "Test credential", "/credentials" + credentialFragment(item)];
+    case "mcpxy":
+      return ["MCPxy pairing has not been checked live.", "Check pairing", "/mcpxy"];
+    case "worklet":
+      return [item.name + " is waiting for review.", "Review worklet", "/worklets#worklet-" + encodeURIComponent(item.name)];
+    case "writes":
+      return [values.writes_denied + (values.writes_denied === 1 ? " write was blocked today." :
+        " writes were blocked today."), "View runs", runsUrl({period: "today", outcome: "WRITE_DENIED"})];
+    case "failure":
+      return [count + " " + runs + " had failures in the last hour.", "View runs", runsUrl({period: "hour", outcome: "FAILED"})];
+    case "unknown":
+      return [count + " " + runs + " had unknown outcomes in the last hour.", "View runs",
+        runsUrl({period: "hour", outcome: "UNKNOWN"})];
+    default:
+      return null;
+  }
+}
+
 function renderOverview(data) {
-  monitorEpoch = data.epoch;
+  const list = node("ul", undefined, "needs-list");
+  for (const item of data.attention) {
+    const action = attentionAction(item, data.headlines);
+    if (!action) continue;
+    const [sentence, label, href] = action;
+    const row = node("li");
+    const link = node("a", label);
+    link.href = href;
+    link.setAttribute("aria-label", label + ". " + sentence);
+    row.append(node("p", sentence), link);
+    list.append(row);
+  }
+  replaceView(document.getElementById("needs-you"), data.attention.length ? list :
+    emptyState("Nothing needs your attention.", "muted"));
+
   const values = data.headlines;
-  setNavCount("attention-count", data.attention.length);
-  setNavCount("server-count", values.total);
   const metrics = [
-    ["Server health", serverHealthSummary(values), {scope: "connected"}],
-    ["Runs today", values.runs, {period: "today"}, values.success_rate == null ? "No completed runs today" :
-      (values.success_rate * 100).toFixed(1) + "% succeeded"],
-    ["Writes denied today", values.writes_denied, {period: "today", outcome: "WRITE_DENIED"}],
-    ["Worklets waiting for review", values.worklets_waiting, {scope: "review"}],
+    ["Runs today", values.runs, {period: "today"}],
+    ["Writes blocked today", values.writes_denied, {period: "today", outcome: "WRITE_DENIED"}],
   ];
-  document.getElementById("headlines").replaceChildren(...metrics.map(([label, value, filters, detail]) => {
+  replaceView(document.getElementById("headlines"), ...metrics.map(([label, value, filters]) => {
     const card = node("div");
-    const number = node("dd", filters ? undefined : value, "metric-value");
-    if (filters) number.append(runLink(value, filters, label + ": " + value));
+    const number = node("dd", undefined, "metric-value mono");
+    number.append(runLink(value, filters, label + ": " + value));
     card.append(node("dt", label), number);
-    if (detail) {
-      const breakdown = node("dd", undefined, "muted");
-      if (values.success_rate == null) breakdown.textContent = detail;
-      else breakdown.append(runLink(detail, {period: "today", outcome: "SUCCESS"}));
-      card.append(breakdown);
-    }
     return card;
   }));
 
-  const list = node("ul", undefined, "needs-list");
-  for (const item of data.attention) {
-    const count = item.refs?.length;
-    const runs = count === 1 ? "run" : "runs";
-    const [sentence, filters] = {
-      server: [item.name + " is down.", {server: item.name}],
-      credential: [item.name + " · " + item.state + " · " + (item.servers ?? []).join(", "),
-        {}],
-      mcpxy: ["MCPxy pairing has not been checked live.", {server: "mcpxy-pairing"}],
-      worklet: [item.name + " is waiting for review.", {worklet: item.name}],
-      writes: [values.writes_denied + (values.writes_denied === 1 ?
-        " write was denied today." : " writes were denied today."), {period: "today", outcome: "WRITE_DENIED"}],
-      failure: [count + " " + runs + " had failures in the last hour.", {period: "hour", outcome: "FAILED"}],
-      unknown: [count + " " + runs + " had unknown outcomes in the last hour.", {period: "hour", outcome: "UNKNOWN"}],
-    }[item.kind];
-    const row = node("li");
-    row.append(node("p", sentence));
-    if (item.kind === "worklet") row.append(node("span", "Worklet status: " + item.state, "muted"));
-    const links = node("div", undefined, "actions");
-    if (item.kind === "credential") {
-      for (const server of item.servers) links.append(runLink("Runs for " + server, {server}));
-    } else {
-      links.append(runLink("View runs", filters, "View runs. " + sentence));
+  const cards = [];
+  const apps = [];
+  for (const server of data.servers) {
+    const {card, main} = serverCard(server, server.name,
+      server.health === "connected" ? server.tools + (server.tools === 1 ? " tool agents can see" : " tools agents can see") : "");
+    const link = node("a", "View server");
+    link.href = serverUrl(server);
+    link.setAttribute("aria-label", "View server " + server.name);
+    main.append(link);
+    let changeWrites;
+    if (!server.source) {
+      changeWrites = node("a", "Change", "control-link");
+      changeWrites.href = "/servers#" + encodeURIComponent("writes-for-" + server.name);
+      changeWrites.setAttribute("aria-label", "Change writes for " + server.name);
     }
-    row.append(links);
-    list.append(row);
+    card.append(writeState(server.writable ?? [], server.write_tools, changeWrites));
+    (server.source ? apps : cards).push(card);
   }
-  document.getElementById("needs-you").replaceChildren(data.attention.length ? list :
-    emptyState("Nothing needs your attention.", "muted"));
-  document.getElementById("overview-servers").replaceChildren(table(
-    ["Server", "Transport and target", "Health", "Tools"],
-    data.servers.map(server => {
-      if (server.source) return [server.name, server.source,
-        health(server.health, undefined, server.last_seen),
-        ["not_used", "not_running"].includes(server.health) ? "—" : server.tools];
-      const target = node("div", server.transport === "http" ? "HTTP" : "Stdio");
-      target.append(node("div", server.target, "mono"));
-      return [server.name, target, health(server.health), server.tools];
-    }), "No downstream servers configured."
-  ));
-  document.getElementById("overview-runs").replaceChildren(table(
-    ["Time", "Outcome", "Capability sequence", "Duration"],
-    data.last_runs.map(run => [
-      run.run_id ? runLink(timeLabel(run.ended_at), {q: run.run_id}, "View run " + run.run_id) :
-        node("time", timeLabel(run.ended_at), "mono"),
-      outcome(run.outcome),
-      run.capabilities.length ? node("span", run.capabilities.map(id => id ?? "—").join(" → "), "mono") : "No calls",
-      node("span", elapsed(run.duration), "mono"),
-    ]), "No recorded runs."
-  ));
+  if (apps.length) cards.push(appGroup(apps));
+  replaceView(document.getElementById("overview-servers"), ...(cards.length ? cards :
+    [emptyState("No servers configured.", "muted")]));
+}
+
+let activityPaused = false;
+function renderActivity(data) {
+  if (activityPaused) return;
+  const rows = data.activity.map(call => {
+    const row = node("div", undefined, "activity-row");
+    const time = node("time", new Date(call.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), "mono muted");
+    time.dateTime = new Date(call.time * 1000).toISOString();
+    const result = call.write_blocked ? ["write · blocked", "denied"] :
+      call.outcome === "SUCCEEDED" ? [call.classification ? call.classification + " · ok" : "Succeeded",
+        call.classification === "write" ? "warn" : "ok"] :
+      call.outcome === "UNKNOWN" ? ["Outcome unknown", "warn"] :
+      call.outcome === "DENIED" ? ["Blocked", "denied"] : ["Failed", "error"];
+    row.append(time, node("span", call.tool, "mono"), node("span", result[0], result[1]));
+    return row;
+  });
+  replaceView(document.getElementById("overview-runs"), ...(rows.length ? rows :
+    [emptyState("No recent calls.", "muted")]));
 }
 
 let overviewSnapshot;
-async function refreshOverview() {
-  const data = await request("/api/overview");
-  const snapshot = JSON.stringify(data);
-  message("");
-  if (snapshot === overviewSnapshot || document.querySelector("#needs-you details[open]") ||
-      document.activeElement.closest("#overview")) return;
-  renderOverview(data);
-  overviewSnapshot = snapshot;
+let overviewData;
+let overviewRequest;
+function refreshOverview() {
+  if (overviewRequest) return overviewRequest;
+  overviewRequest = (async () => {
+    try {
+      const data = await request("/api/overview");
+      if (!overviewData && page === "overview") message("");
+      overviewData = data;
+      renderStatus(data);
+      const snapshot = JSON.stringify(data);
+      if (snapshot === overviewSnapshot) return;
+      if (page === "overview") renderOverview(data);
+      if (page === "overview" || page === "servers") renderActivity(data);
+      overviewSnapshot = snapshot;
+    } catch (error) {
+      renderStatus(overviewData, true);
+      if (!overviewData && page === "overview") message(error.message);
+    } finally {
+      overviewRequest = null;
+    }
+  })();
+  return overviewRequest;
 }
 
+let workletLinkHandled = false;
 async function renderWorklets() {
   const {worklets} = await request("/api/worklets");
   const panel = document.getElementById("worklets");
+  let linkedReview;
+  keepOperatorPlace(panel, () => { linkedReview = renderWorkletRows(panel, worklets); });
+  if (linkedReview && !workletLinkHandled) {
+    linkedReview.scrollIntoView();
+    workletLinkHandled = true;
+  }
+}
+
+function renderWorkletRows(panel, worklets) {
   panel.replaceChildren();
   const labels = {runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
     rejected: "Rejected", retired: "Retired"};
@@ -1392,7 +1674,7 @@ async function renderWorklets() {
     const detail = node("details", undefined, "worklet-row");
     detail.id = "worklet-" + worklet.name;
     const inQueue = waiting.has(worklet.state);
-    if ("#" + detail.id === window.location.hash) {
+    if ("#" + encodeURIComponent(detail.id) === window.location.hash) {
       detail.open = true;
       linkedReview = detail;
     }
@@ -1506,7 +1788,25 @@ async function renderWorklets() {
     }
     (inQueue ? queue : library).append(detail);
   }
-  linkedReview?.scrollIntoView();
+  return linkedReview;
+}
+
+function setupTheme(select) {
+  try {
+    const saved = localStorage.getItem("wyrit-theme");
+    if (["system", "dark", "light"].includes(saved)) select.value = saved;
+  } catch {
+    select.value = "system";
+  }
+  document.documentElement.dataset.theme = select.value;
+  select.addEventListener("change", () => {
+    document.documentElement.dataset.theme = select.value;
+    try {
+      localStorage.setItem("wyrit-theme", select.value);
+    } catch {
+      // The selection still applies to this page.
+    }
+  });
 }
 
 document.querySelector('[data-target="worklets"]').textContent = titles.worklets;
@@ -1522,12 +1822,7 @@ document.getElementById("health").hidden = !(configPage || page === "worklets" |
 document.getElementById("reload").hidden = !configPage;
 document.querySelector('[data-target="' + (page === "policy" ? "capabilities" : page) + '"]')
   .setAttribute("aria-current", "page");
-theme.value = localStorage.getItem("wyrit-theme") || "system";
-document.documentElement.dataset.theme = theme.value;
-theme.addEventListener("change", () => {
-  localStorage.setItem("wyrit-theme", theme.value);
-  document.documentElement.dataset.theme = theme.value;
-});
+setupTheme(theme);
 document.getElementById("reload").addEventListener("click", () => change({action: "reload"}));
 document.getElementById("refresh-mcpxy").addEventListener("click", () => {
   if (!busy) renderMCPxy().catch(error => message(error.message));
@@ -1536,10 +1831,20 @@ document.getElementById("refresh-mcpxy").addEventListener("click", () => {
 document.getElementById("refresh-credentials").addEventListener("click", () => {
   if (!busy) renderCredentials().catch(error => message(error.message));
 });
+document.getElementById("control-room").hidden = !["overview", "servers"].includes(page);
+document.getElementById("add").hidden = page !== "servers";
+document.getElementById("pause-activity").addEventListener("click", event => {
+  activityPaused = !activityPaused;
+  event.currentTarget.setAttribute("aria-pressed", String(activityPaused));
+  event.currentTarget.textContent = activityPaused ? "Resume" : "Pause";
+  if (!activityPaused && overviewData) renderActivity(overviewData);
+});
 document.getElementById("add").addEventListener("click", () => openEditor());
 document.getElementById("cancel").addEventListener("click", () => {
   editor.hidden = true;
-  editorTrigger?.focus();
+  const trigger = operatorControls(document.getElementById("server-list"))
+    .find(control => control.dataset.key === editorTrigger);
+  (trigger ?? document.getElementById("add")).focus();
 });
 document.getElementById("test").addEventListener("click", () => submitServer("test"));
 editor.elements.transport.addEventListener("change", syncTransport);
@@ -1571,26 +1876,23 @@ document.getElementById("pause-feed").addEventListener("click", event => {
   if (!feedPaused) refreshMonitoring(true);
 });
 refresh().catch(error => message(error.message));
+if (page !== "overview") refreshOverview();
 setInterval(async () => {
-  if (page === "monitor") return refreshMonitoring();
-  if (page === "overview") {
-    if (!document.hidden) await refreshOverview().catch(() => {});
-    return;
+  if (document.hidden) return;
+  const status = refreshOverview();
+  if (page === "monitor") await refreshMonitoring();
+  if (configPage && !busy) {
+    try {
+      const next = await request("/api/state");
+      if (!busy && next.revision === state.revision && JSON.stringify(next) !== JSON.stringify(state)) {
+        state = next;
+        renderHealth();
+        if (page === "servers") renderServers();
+        else renderCatalog();
+      }
+    } catch {
+      // The status line reports contact changes independently of this view.
+    }
   }
-  if (!configPage) return;
-  if (busy || !editor.hidden || document.hidden || document.activeElement.closest("table")) return;
-  try {
-    const next = await request("/api/state");
-    if (busy || !editor.hidden || next.revision !== state.revision) return;
-    if (JSON.stringify(next.servers) === JSON.stringify(state.servers)
-        && JSON.stringify(next.app_servers) === JSON.stringify(state.app_servers)
-        && JSON.stringify(next.unused_app_policy) === JSON.stringify(state.unused_app_policy)) return;
-    state = next;
-    setNavCount("server-count", state.servers.length + (state.app_servers?.length ?? 0));
-    renderHealth();
-    if (page === "servers") renderServers();
-    if (page === "capabilities") renderCatalog();
-  } catch {
-    // Keep the current view available when a background health check fails.
-  }
+  await status;
 }, 5000);

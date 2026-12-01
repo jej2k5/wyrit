@@ -102,8 +102,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(content.count(f'nonce="{nonce}"'.encode()), 2)
         rail = re.search(rb'<nav aria-label="Console">(.*?)</nav>', self.request("/")[1], re.S)[1]
         self.assertEqual(re.findall(rb'href="([^"]+)"', rail),
-                         [b"/", b"/servers", b"/credentials", b"/mcpxy",
-                          b"/capabilities", b"/worklets", b"/runs"])
+                         [b"/", b"/servers", b"/credentials", b"/capabilities",
+                          b"/worklets", b"/runs", b"/mcpxy"])
         self.assertTrue(self.request("/assets/jetbrains-mono-latin.woff2")[1].startswith(b"wOF2"))
         self.assertEqual(self.request("/missing")[0], 404)
 
@@ -380,7 +380,7 @@ X-Desktop = { secret = "current" }
 
         pages = {
             "/": "Nothing needs your attention.",
-            "/servers": "No downstream servers configured.",
+            "/servers": "No servers configured.",
             "/credentials": "No credentials found.",
             "/mcpxy": "No live checks recorded.",
             "/capabilities": "No capabilities match.",
@@ -468,123 +468,51 @@ X-Desktop = { secret = "current" }
             expect(page.get_by_role("status").filter(has_text="Could not reach the console.")).to_be_visible()
             self.assertEqual(errors, [])
 
-    def test_overview_renders_empty_state_and_machine_text(self):
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
+    def test_control_room_rendering_and_refresh(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
-        script = r"""
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-class Element {
-  children = [];
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
-  setAttribute(name, value) { this[name] = value; }
-}
-const panels = new Map();
-const document = {
-  createElement: () => new Element(),
-  getElementById(id) {
-    if (!panels.has(id)) panels.set(id, new Element());
-    return panels.get(id);
-  },
-};
-const code = fs.readFileSync(process.argv[2], "utf8");
-const context = vm.createContext({document, URLSearchParams, health: status => status, outcome: value => value,
-  timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: ""});
-const node = code.slice(code.indexOf("function node("), code.indexOf("function message("));
-const render = code.slice(code.indexOf("function setNavCount("), code.indexOf("let overviewSnapshot"));
-vm.runInContext(node + render, context);
-const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, worklets_waiting: 0};
-const data = {headlines, attention: [], servers: [], last_runs: []};
-context.renderOverview(data);
-assert.equal(panels.get("headlines").children.length, 4);
-for (const [id, text] of [
-  ["needs-you", "Nothing needs your attention."],
-  ["overview-servers", "No downstream servers configured."],
-  ["overview-runs", "No recorded runs."],
-]) {
-  const empty = panels.get(id).children[0];
-  assert.equal(empty.textContent, text);
-  assert.ok(!empty.hidden && empty["aria-hidden"] !== "true");
-  assert.equal(empty.role, "status");
-  assert.equal(empty["aria-label"], text);
-}
-
-const counters = code.slice(code.indexOf("const healthStates ="), code.indexOf("function renderServers()"));
-vm.runInContext(`let state = {servers: [], app_servers: [
-  {health: "connected"}, {health: "connecting"}, {health: "down"},
-]};` + counters, context);
-context.renderHealth();
-const healthCounts = () => panels.get("health").children.map(item => item.children[1].textContent);
-assert.deepEqual(healthCounts(), ["Connected 1", "Connecting 1", "Pending reload 0", "Down 1", "Disabled 0"]);
-vm.runInContext('state.app_servers = [{health: "not_used"}]', context);
-context.renderHealth();
-assert.ok(healthCounts().includes("Not used yet 1"));
-assert.ok(!healthCounts().includes("Connected 0"));
-const strip = () => panels.get("headlines").children[0].children[1].children[0].textContent;
-Object.assign(headlines, {connected: 1, total: 3, not_used: 0, exposed: 6});
-context.renderOverview(data);
-assert.equal(strip(), "1 connected · 6 exposed capabilities");
-Object.assign(headlines, {connected: 0, total: 3, not_used: 3, exposed: 0});
-context.renderOverview(data);
-assert.equal(strip(), "Not used yet");
-vm.runInContext('state.app_servers = [{health: "not_running"}]', context);
-context.renderHealth();
-assert.ok(healthCounts().includes("Not running 1"));
-Object.assign(headlines, {connected: 0, total: 3, not_used: 0, not_running: 3, exposed: 0});
-context.renderOverview(data);
-assert.equal(strip(), "0 connected · 0 exposed capabilities · 3 not running");
-const previous = context.health("not_running", undefined, 100);
-const [glyph, label] = previous.children;
-assert.equal(label.textContent, "Not running (last seen 100)");
-assert.ok(!previous.hidden && !label.hidden && label["aria-hidden"] !== "true");
-assert.equal(glyph["aria-hidden"], "true");
-assert.equal(previous.role, "group");
-assert.equal(previous["aria-label"], label.textContent);
-
-context.table = (headers, rows) => rows;
-data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
-data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
-data.attention.push(
-  {kind: "server", name: "Peer", refs: ["h1"]},
-  {kind: "worklet", name: "review-me", state: "pending"},
-  {kind: "credential", name: "KEY_NAME", state: "Missing", servers: ["Peer", "Second peer"]},
-  {kind: "mcpxy"},
-  {kind: "writes", refs: ["r1"]},
-  {kind: "failure", refs: ["r1"]},
-  {kind: "unknown", refs: ["r1"]},
-);
-headlines.success_rate = 0.5;
-context.renderOverview(data);
-const [[name, target]] = panels.get("overview-servers").children[0];
-assert.equal(name, "Peer");
-assert.equal(target.textContent, "HTTP");
-assert.equal(target.className, undefined);
-assert.equal(target.children[0].className, "mono");
-const [[run, , sequence]] = panels.get("overview-runs").children[0];
-assert.equal(run.href, "/runs?q=run-one");
-assert.equal(sequence.textContent, "peer.read");
-assert.equal(sequence.className, "mono");
-const entries = panels.get("needs-you").children[0].children;
-const [sentence] = entries[0].children;
-assert.equal(sentence.textContent, "Peer is down.");
-assert.equal(sentence.className, undefined);
-assert.deepEqual(entries.flatMap(row => row.children.at(-1).children.map(link => link.href)), [
-  "/runs?server=Peer", "/runs?worklet=review-me", "/runs?server=Peer", "/runs?server=Second+peer",
-  "/runs?server=mcpxy-pairing", "/runs?period=today&outcome=WRITE_DENIED",
-  "/runs?period=hour&outcome=FAILED", "/runs?period=hour&outcome=UNKNOWN",
-]);
-assert.deepEqual(panels.get("headlines").children.flatMap(card =>
-  card.children.slice(1).flatMap(detail => detail.children.map(link => link.href))), [
-  "/runs?scope=connected", "/runs?period=today", "/runs?period=today&outcome=SUCCESS",
-  "/runs?period=today&outcome=WRITE_DENIED", "/runs?scope=review",
-]);
-"""
-        result = subprocess.run(["node", "-", str(asset)], input=script, text=True, capture_output=True)
+        script = Path(__file__).with_name("control_room.cjs")
+        result = subprocess.run(["node", str(script), str(asset)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        css = asset.with_suffix(".css").read_text()
-        self.assertRegex(css, r"body\s*\{[^}]*font:[^}]*system-ui")
-        self.assertIn(".mono, pre, code { font-family: var(--mono); }", css)
+
+    def test_control_room_contrast_and_csp(self):
+        from math import cos, radians, sin
+
+        def luminance(value):
+            lightness, chroma, hue = map(float, value.split())
+            a, b = chroma * cos(radians(hue)), chroma * sin(radians(hue))
+            l = (lightness + .3963377774 * a + .2158037573 * b) ** 3
+            m = (lightness - .1055613458 * a - .0638541728 * b) ** 3
+            s = (lightness - .0894841775 * a - 1.2914855480 * b) ** 3
+            rgb = (4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+                   -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+                   -.0041960863 * l - .7034186147 * m + 1.7076147010 * s)
+            return sum(weight * max(0, min(1, channel))
+                       for weight, channel in zip((.2126, .7152, .0722), rgb))
+
+        def contrast(first, second):
+            low, high = sorted(map(luminance, (first, second)))
+            return (high + .05) / (low + .05)
+
+        assets = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets"
+        css = (assets / "console.css").read_text()
+        themes = re.findall(r"color-scheme:\s*(light|dark);([^}]+)", css)
+        self.assertEqual([theme for theme, _ in themes], ["light", "dark", "dark"])
+        shared = {}
+        for theme, block in themes:
+            values = shared | dict(re.findall(r"--([\w-]+): oklch\(([^)]+)\)", block))
+            if theme == "light":
+                shared = values
+            for foreground, reference in re.findall(r"--([\w-]+): var\(--([\w-]+)\)", block):
+                if reference in values:
+                    values[foreground] = values[reference]
+            for token in ("ink", "muted", "accent", "ok", "warn", "error", "denied", "control-border"):
+                for surface in ("base", "panel") if token == "control-border" else ("base", "panel", "raised"):
+                    with self.subTest(theme=theme, token=token, surface=surface):
+                        minimum = 3 if token == "control-border" else 4.5
+                        self.assertGreaterEqual(contrast(values[token], values[surface]), minimum)
+        for name in ("index.html", "console.js"):
+            self.assertNotRegex((assets / name).read_text(), r"\bstyle\s*=")
 
     def test_legacy_store_and_ledger_appear_as_worklets(self):
         self.assertEqual(self.request("/recipes", location="/worklets")[0], 301)
@@ -944,6 +872,7 @@ class Element {
   children = [];
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
+  querySelectorAll() { return []; }
   setAttribute() {}
   addEventListener() {}
   scrollIntoView() { this.scrolled = true; }
@@ -968,7 +897,7 @@ const context = vm.createContext({document, titles: {worklets: "Worklets"},
 const code = fs.readFileSync(process.argv[2], "utf8");
 const elements = code.slice(code.indexOf("function node("), code.indexOf("function table("));
 const date = code.slice(code.indexOf("function localMinute("), code.indexOf("function capabilityName("));
-const render = code.slice(code.indexOf("async function renderWorklets("),
+const render = code.slice(code.indexOf("let workletLinkHandled"),
   code.indexOf("document.querySelector('[data-target=\"worklets\"]')"));
 vm.runInContext(elements + date + render + "renderWorklets();", context).then(() => {
   assert.deepEqual(panels.health.children.map(child => child.textContent),

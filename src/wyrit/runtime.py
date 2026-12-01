@@ -100,7 +100,10 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
             limits=report, limit_hit=result.limit_hit or next(iter(call_timeouts), None),
         )
         ended = time.time()
-        source_status = _capture.finish(audit, result.status) if _capture is not None else None
+        source_status = None
+        if _capture is not None:
+            _capture.annotate_actions(audit)
+            source_status = _capture.finish(audit, result.status)
         reference = {"context_id": context_id} if context_id is not None else {}
         record = {
             "run_id": run_id,

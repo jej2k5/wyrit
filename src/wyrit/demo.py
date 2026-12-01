@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import signal
 from tempfile import TemporaryDirectory
@@ -137,6 +138,7 @@ class DemoHost(ConfiguredHost):
         reply = protocol.respond(protocol.envelope("call", call_id=1, capability=capability, args=arguments))
         reason = reply.get("code")
         outcome = "FAILED" if reason else "SUCCESS"
+        capture.annotate_actions(audit)
         capture.finish(audit, outcome)
         row = {"run_id": run_id, "started_at": started, "ended_at": time.time(),
                "outcome": outcome, "reason": None if reason == "DENIED" else reason, "actions": audit}
@@ -208,17 +210,38 @@ def stop_on_signal():
             signal.signal(number, handler)
 
 
+@contextmanager
+def demo_home(root):
+    paths = {name: str(root / folder) for name, folder in (
+        ("HOME", "home"), ("USERPROFILE", "home"), ("CODEX_HOME", "codex"),
+        ("CLAUDE_CONFIG_DIR", "claude"), ("APPDATA", "appdata"), ("XDG_CONFIG_HOME", "xdg"),
+    )}
+    for path in paths.values():
+        Path(path).mkdir(exist_ok=True)
+    prior = {name: os.environ.get(name) for name in paths}
+    os.environ.update(paths)
+    try:
+        yield
+    finally:
+        for name, value in prior.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def demo(args):
     with stop_on_signal():
         try:
             with TemporaryDirectory(prefix="wyrit-demo-") as temp:
-                path, host = seed_demo(Path(temp))
-                with ConsoleServer(path, host, args.port, demo=True) as server:
-                    address = f"http://127.0.0.1:{server.server_port}/"
-                    print(address, flush=True)
-                    if not args.no_open:
-                        webbrowser.open(address, new=2)
-                    server.serve_forever()
+                with demo_home(Path(temp)):
+                    path, host = seed_demo(Path(temp))
+                    with ConsoleServer(path, host, args.port, demo=True) as server:
+                        address = f"http://127.0.0.1:{server.server_port}/"
+                        print(address, flush=True)
+                        if not args.no_open:
+                            webbrowser.open(address, new=2)
+                        server.serve_forever()
         except KeyboardInterrupt:
             pass
     return 0

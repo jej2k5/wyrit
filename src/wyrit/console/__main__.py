@@ -16,7 +16,6 @@ from sqlite3 import Error as StorageError
 from urllib.parse import parse_qs
 import webbrowser
 
-from ..app_tools import app_inventories, app_server_rows
 from ..capture import DEFAULT_SOURCE_SECONDS, CaptureStore, contains_credential
 from ..configured_host import configured_host
 from ..host_config import ConfigError, load_config
@@ -44,7 +43,7 @@ class ConsoleServer(ThreadingHTTPServer):
     def __init__(self, path, host, port, *, demo=False):
         self.change_token = secrets.token_urlsafe(32)
         self.demo = demo
-        self.configuration = Configuration(path, host, self.change_token)
+        self.configuration = Configuration(path, host, self.change_token, demo=demo)
         self.monitor = None
         super().__init__(("127.0.0.1", port), ConsoleHandler)
 
@@ -176,7 +175,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         config = load_config(configuration.path, resolve_environment=False)
         configuration.secrets.update(config.secrets)
         _, credentials = configuration.credentials.rows(configuration.credentials.context())
-        app_servers = app_server_rows(config, app_inventories(configuration.path, config))
+        app_servers = configuration.app_servers(config)
         result = overview(self.server.monitoring(), configuration.host, config, now=time.time(),
                           app_servers=app_servers)
         enabled = {server.name for server in config.servers if server.enabled}
@@ -184,7 +183,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             servers = sorted({use["server"] for use in row["uses"]} & enabled)
             if servers and row["state"] != "Passed":
                 result["attention"].append({"kind": "credential", "name": row["name"], "store": row["store"],
-                                            "state": row["state"], "servers": servers})
+                                            "state": row["state"], "servers": servers,
+                                            **({"field": row["field"]} if row["field"] else {})})
         if configuration.mcpxy.needs_check():
             result["attention"].append({"kind": "mcpxy"})
         return result
@@ -245,7 +245,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         scope, = query.get("scope", [""])
         config_path = self.server.configuration.path
         config = load_config(config_path, resolve_environment=False)
-        apps = app_server_rows(config, app_inventories(config_path, config))
+        apps = self.server.configuration.app_servers(config)
         if filters.get("server") or scope == "connected":
             history = monitor.health.poll()
             names = defaultdict(set)

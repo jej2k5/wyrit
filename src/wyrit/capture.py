@@ -306,6 +306,12 @@ class RunCapture:
                            "arguments_available": available, "outcome": outcome, "code": code,
                            "class": self.classes.get(capability)})
 
+    def annotate_actions(self, actions):
+        for action in actions:
+            classification = self.classes.get(action.get("capability"))
+            if classification in ("read", "write"):
+                action["classification"] = classification
+
     def finish(self, actions=(), status=None):
         with self.lock:
             pending, self.pending = self.pending, None
