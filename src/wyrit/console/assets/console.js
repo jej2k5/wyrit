@@ -297,7 +297,14 @@ async function change(payload, target = "message") {
   message(payload.action === "test" ? "Testing connection…" : "Applying configuration…", target);
   try {
     const result = await request("/api/config", {revision: state.revision, ...payload});
-    if (payload.action !== "test") await Promise.all([refresh(), refreshOverview()]);
+    if (payload.action !== "test") {
+      try {
+        await Promise.all([refresh(), refreshOverview()]);
+      } catch (error) {
+        if (payload.action !== "remove") throw error;
+        message("Server removed. Reload the page to see the change.");
+      }
+    }
     message(result.message, target);
     return true;
   } catch (error) {
@@ -385,25 +392,226 @@ function serverCard(server, key, facts) {
   return {card, main};
 }
 
-function removeServer(server) {
-  const dialog = document.getElementById("remove-server");
-  const title = node("h2", "Remove " + server.name + "?");
-  title.id = "remove-server-title";
+function showDialog(dialog, trigger, initial, fallback = "content") {
+  const key = trigger?.dataset.key;
+  dialog.onclose = () => {
+    dialog.replaceChildren();
+    const current = key && operatorControls(document.getElementById("content"))
+      .find(control => control.dataset.key === key);
+    (current || document.getElementById(fallback)).focus({preventScroll: true});
+  };
+  initial.autofocus = true;
+  dialog.showModal();
+  initial.focus();
+}
+
+function removeDialog(name, dependants, trigger, apply, fallback) {
+  if (busy) return;
+  const dialog = document.getElementById("remove-dialog");
+  const title = node("h2", "Remove " + name + "?");
+  title.id = "remove-dialog-title";
   const notice = node("p");
-  notice.id = "remove-server-message";
+  notice.id = "remove-dialog-message";
   notice.setAttribute("role", "status");
   notice.hidden = true;
   const cancel = button("Cancel", () => dialog.close());
-  cancel.autofocus = true;
-  const remove = button("Remove " + server.name, async () => {
-    remove.disabled = true;
-    if (await change({action: "remove", name: server.name}, notice.id)) dialog.close();
-    remove.disabled = false;
+  const remove = button("Remove " + name, async () => {
+    if (busy) return;
+    cancel.disabled = remove.disabled = true;
+    if (await apply(notice.id)) dialog.close();
+    cancel.disabled = remove.disabled = false;
   }, "destructive");
+  dialog.oncancel = event => {
+    if (remove.disabled) event.preventDefault();
+  };
   const actions = node("div", undefined, "actions");
   actions.append(cancel, remove);
-  dialog.replaceChildren(title, node("p", "Agents will lose access to this server and its tools."), actions, notice);
-  dialog.showModal();
+  dialog.replaceChildren(title, ...dependants, actions, notice);
+  showDialog(dialog, trigger, cancel, fallback);
+}
+
+function removeServer(server, trigger) {
+  const names = server.tools.filter(tool => tool.exposed).map(tool => tool.name);
+  const dependants = [node("p", "Agents will lose access to " + server.name + ".")];
+  if (names.length) dependants.push(toolList(names));
+  removeDialog(server.name, dependants, trigger,
+    target => change({action: "remove", name: server.name}, target), "add");
+}
+
+function toolList(names) {
+  const list = node("ul");
+  list.append(...names.map(name => node("li", name, "mono")));
+  return list;
+}
+
+let writeUndoTimer;
+function writeStatus(text, undo, triggerKey) {
+  const status = document.getElementById("write-status");
+  clearTimeout(writeUndoTimer);
+  status.replaceChildren(node("span", text));
+  if (!undo) return;
+  const expires = Date.now() + 10000;
+  const removeUndo = () => {
+    if (document.activeElement === control) {
+      operatorControls(document.getElementById("content"))
+        .find(element => element.dataset.key === triggerKey)?.focus({preventScroll: true});
+    }
+    control.remove();
+  };
+  const control = button("Undo", async () => {
+    if (Date.now() >= expires) {
+      removeUndo();
+      return;
+    }
+    if (busy) return;
+    removeUndo();
+    if (await saveWriteSettings(undo, "message")) writeStatus("Restored write settings for " + undo.name + ".");
+  });
+  status.append(control);
+  writeUndoTimer = setTimeout(removeUndo, 10000);
+}
+
+async function saveWriteSettings(payload, target, afterSave) {
+  if (busy) return false;
+  busy = true;
+  message("Saving write settings…", target);
+  try {
+    const result = await request("/api/config", {action: "write_policies", ...payload});
+    message("", target);
+    afterSave?.(result.revision);
+    try {
+      await Promise.all([refresh(), refreshOverview()]);
+    } catch {
+      message("Write settings saved. Reload the page to see them.");
+    }
+    return true;
+  } catch (error) {
+    message(error.message, target);
+    return false;
+  } finally {
+    busy = false;
+  }
+}
+
+function writeChoice(label, selected, options) {
+  const field = node("label", label);
+  const select = node("select");
+  for (const [value, text] of options) select.append(new Option(text, value));
+  select.value = selected;
+  field.append(select);
+  return {field, select, selected};
+}
+
+function openWriteDialog(server, revision, trigger) {
+  if (busy) return;
+  const dialog = document.getElementById("write-dialog");
+  const title = node("h2", "Change writes for " + server.name);
+  title.id = "write-dialog-title";
+  const notice = node("p");
+  notice.id = "write-dialog-message";
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const actions = node("div", undefined, "actions");
+  const cancel = button("Cancel", () => dialog.close());
+  const options = [["deny", "Block writes"], ["allow", "Allow writes"]];
+  const defaultAllowed = server.settings.deny_writes === false;
+  const defaultChoice = writeChoice("Server default", defaultAllowed ? "allow" : "deny", options);
+  const entries = [defaultChoice];
+  const rows = node("ul", undefined, "write-choices");
+  const writable = new Map();
+  for (const tool of server.tools) {
+    const row = node("li");
+    row.append(node("strong", tool.name, "mono"));
+    if (tool.classification === "read") {
+      row.append(node("p", "Read-only tool"));
+    } else if (tool.classification === "write" &&
+        (server.settings.expose === "all" || server.settings.expose?.includes(tool.name))) {
+      const override = server.settings.capabilities?.[tool.name]?.deny_writes;
+      const selected = override === undefined ? "inherit" : override ? "deny" : "allow";
+      const choice = writeChoice("Writes for " + tool.name, selected, [["inherit", ""], ...options]);
+      choice.tool = tool.name;
+      choice.denied = override;
+      entries.push(choice);
+      writable.set(tool.name, choice);
+      const allowed = override === undefined ? defaultAllowed : !override;
+      row.append(node("p", "Current setting: " + (allowed ? "Writes allowed" : "Writes blocked")), choice.field);
+    } else {
+      row.append(node("p", "Write setting unavailable"));
+    }
+    rows.append(row);
+  }
+  const update = () => {
+    const inherited = defaultChoice.select.value === "allow" ? "allowed" : "blocked";
+    for (const choice of writable.values()) {
+      choice.select.firstElementChild.textContent = "Same as server (" + inherited + ")";
+    }
+    save.disabled = entries.every(entry => entry.selected === entry.select.value);
+  };
+  const deniedValue = value => value === "inherit" ? null : value === "deny";
+  const allows = (value, fallback) => value === "allow" || (value === "inherit" && fallback);
+  const save = button("Save write settings", () => {
+    const edited = entries.filter(entry => entry.selected !== entry.select.value);
+    if (!edited.length || busy) return;
+    const allowDefault = defaultChoice.select.value === "allow";
+    const unlockDefault = allowDefault && !defaultAllowed;
+    const unlocked = [...writable].filter(([, choice]) =>
+      allows(choice.select.value, allowDefault) && !allows(choice.selected, defaultAllowed)).map(([name]) => name);
+    const blocked = [...writable].filter(([, choice]) =>
+      !allows(choice.select.value, allowDefault) && allows(choice.selected, defaultAllowed)).map(([name]) => name);
+    const sameEffect = edited.filter(entry => entry.tool !== undefined &&
+      !unlocked.includes(entry.tool) && !blocked.includes(entry.tool)).map(entry => entry.tool);
+    const summary = [
+      unlocked.length ? "Allowed writes on " + unlocked.join(", ") + "." : "",
+      blocked.length ? "Blocked writes on " + blocked.join(", ") + "." : "",
+      sameEffect.length ? "Changed the write setting for " + sameEffect.join(", ") + "." : "",
+      allowDefault !== defaultAllowed ? "Changed the server default to " + (allowDefault ? "allow" : "block") + " writes." : "",
+    ].filter(Boolean).join(" ");
+    const changes = edited.map(entry => ({tool: entry.tool, deny_writes: deniedValue(entry.select.value)}));
+    const previous = edited.map(entry => ({tool: entry.tool,
+      deny_writes: (entry.tool === undefined ? server.settings.deny_writes : entry.denied) ?? null}));
+    const apply = async () => {
+      if (busy) return;
+      const controls = [...actions.children];
+      controls.forEach(control => { control.disabled = true; });
+      const saved = await saveWriteSettings({name: server.name, revision, changes}, notice.id, savedRevision => {
+        writeStatus(server.name + ". " + summary,
+          {name: server.name, revision: savedRevision, changes: previous}, trigger.dataset.key);
+      });
+      if (saved) dialog.close();
+      controls.forEach(control => { control.disabled = false; });
+    };
+    if (unlocked.length || unlockDefault) {
+      title.textContent = "Allow writes on " + server.name + "?";
+      const confirm = button("Allow writes on " + unlocked.length + (unlocked.length === 1 ? " tool" : " tools"),
+        apply, "warn-action");
+      actions.replaceChildren(cancel, confirm);
+      dialog.replaceChildren(title, node("p", "This applies to the agents’ next request."),
+        ...(unlocked.length ? [toolList(unlocked)] : []),
+        ...(unlockDefault ? [node("p", "Tools that use the server default will also be allowed to write when discovered.")] : []),
+        actions, notice);
+      cancel.focus();
+    } else {
+      return apply();
+    }
+  }, "primary");
+  dialog.oncancel = event => {
+    if (cancel.disabled) event.preventDefault();
+  };
+  actions.append(cancel, save);
+  for (const entry of entries) entry.select.addEventListener("change", update);
+  update();
+  dialog.replaceChildren(title, node("p", "The server default applies to tools without their own setting."), defaultChoice.field,
+    ...(server.tools.length ? [rows] : [node("p", "No tools discovered.")]), actions, notice);
+  showDialog(dialog, trigger, cancel);
+}
+
+function serverWriteBlock(server, key) {
+  const revision = state.revision;
+  const control = rowButton("Change", "writes for " + server.name, key + ":change",
+    () => openWriteDialog(server, revision, control));
+  control.setAttribute("aria-haspopup", "dialog");
+  const names = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
+  return writeState(names, server.write_tools, control);
 }
 
 function configuredServerCard(server) {
@@ -424,41 +632,16 @@ function configuredServerCard(server) {
   const summary = node("summary", "More");
   summary.setAttribute("aria-label", "More actions for " + server.name);
   const enabled = server.settings.enabled !== false;
+  const remove = rowButton("Remove", server.name, key + ":remove", () => removeServer(server, remove));
+  remove.setAttribute("aria-haspopup", "dialog");
   more.append(summary, rowButton(enabled ? "Disable" : "Enable", server.name, key + ":enabled",
     () => change({action: "enabled", name: server.name, enabled: !enabled})),
-    rowButton("Remove", server.name, key + ":remove", () => removeServer(server)));
+    remove);
   actions.append(rowButton("Edit", server.name, key + ":edit", () => openEditor(server)), more);
   main.append(actions);
-
-  const controls = node("details", undefined, "server-tools write-controls");
-  controls.id = "writes-for-" + server.name;
-  controls.dataset.key = key + ":writes";
-  controls.open = "#" + encodeURIComponent(controls.id) === window.location.hash;
-  const controlTitle = node("summary", "Write controls for " + server.name);
-  controls.append(controlTitle);
-  const denied = server.settings.deny_writes !== false;
-  const options = [["deny", "Block writes"], ["allow", "Allow writes"]];
-  controls.append(policySelect("All writes for " + server.name, options, denied ? "deny" : "allow",
-    {name: server.name}));
-  for (const tool of exposed) {
-    const line = node("div", undefined, "actions");
-    line.append(capabilityName(tool.name));
-    if (tool.classification === "read") line.append(node("span", "Read-only tool"));
-    else if (tool.classification === "write") {
-      const override = server.settings.capabilities?.[tool.name]?.deny_writes;
-      line.append(policySelect(server.name + " " + tool.name + " writes",
-        [["inherit", "Same as server (" + (denied ? "blocked" : "allowed") + ")"], ...options],
-        override === undefined ? "inherit" : override ? "deny" : "allow", {name: server.name, tool: tool.name}));
-    }
-    controls.append(line);
-  }
-  const writable = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
-  const changeWrites = rowButton("Change", "writes for " + server.name, key + ":change", () => {
-    controls.open = true;
-    controlTitle.focus();
-  });
-  changeWrites.setAttribute("aria-controls", controls.id);
-  card.append(writeState(writable, server.write_tools, changeWrites), controls);
+  const writes = serverWriteBlock(server, key);
+  writes.id = "writes-for-" + server.name;
+  card.append(writes);
   return card;
 }
 
@@ -501,11 +684,7 @@ function appServerCard(server) {
   }
   if (selectable) controls.append(bulk);
   const writable = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
-  card.append(writeState(writable, server.tools.filter(tool => tool.classification === "write").length,
-    selectable ? rowButton("Change", "tools for " + server.name, key + ":change", () => {
-      controls.open = true;
-      controlTitle.focus();
-    }) : undefined));
+  card.append(writeState(writable, server.tools.filter(tool => tool.classification === "write").length));
   if (server.tools.length) card.append(controls);
   return card;
 }
@@ -533,25 +712,32 @@ function renderServers() {
     emptyState("No servers configured.", "muted"),
   ]));
   if (!serverLinkHandled) {
-    const target = [...document.querySelectorAll("#server-list .server-card, #server-list .write-controls")].find(
+    const target = [...document.querySelectorAll("#server-list .server-card, #server-list .write-state[id]")].find(
       card => "#" + encodeURIComponent(card.id) === window.location.hash);
     target?.scrollIntoView();
     serverLinkHandled = Boolean(target);
   }
 }
 
-async function changeCredential(revision, payload) {
-  if (busy) return;
+async function changeCredential(revision, payload, target = "message") {
+  if (busy) return false;
   busy = true;
-  message("Applying credential action…");
+  message("Applying credential action…", target);
   try {
     const pending = request("/api/credentials", {revision, ...payload});
     delete payload.value;
     const result = await pending;
-    await renderCredentials();
-    message(result.message);
+    try {
+      await renderCredentials();
+    } catch (error) {
+      if (payload.action !== "remove") throw error;
+      message("Credential removed. Reload the page to see the change.");
+    }
+    message(result.message, target);
+    return true;
   } catch (error) {
-    message(error.message);
+    message(error.message, target);
+    return false;
   } finally {
     busy = false;
   }
@@ -559,6 +745,7 @@ async function changeCredential(revision, payload) {
 
 function credentialForm(revision, payload, stores = []) {
   if (busy) return;
+  const trigger = operatorControls(document.getElementById("content")).find(control => control === document.activeElement);
   const dialog = document.getElementById("credential-dialog");
   const form = node("form");
   const title = {add: "Add credential", rotate: "Rotate credential", move: "Move credential"}[payload.action];
@@ -605,9 +792,8 @@ function credentialForm(revision, payload, stores = []) {
     dialog.close();
     changeCredential(revision, input);
   });
-  dialog.onclose = () => dialog.replaceChildren();
   dialog.replaceChildren(form);
-  dialog.showModal();
+  showDialog(dialog, trigger, store ?? name ?? password ?? submit, "refresh-credentials");
 }
 
 let credentialLinkHandled = false;
@@ -634,10 +820,24 @@ async function renderCredentials() {
     actions.append(test);
     const store = stores.get(row.store);
     if (store?.writable && store.available) {
-      actions.append(button("Rotate", () => credentialForm(data.revision, {action: "rotate", ...target})),
-        button("Remove", () => {
-          if (confirm("Remove " + row.name + "?")) change({action: "remove", ...target});
-        }));
+      const key = credentialFragment(row);
+      const more = node("details", undefined, "server-more");
+      const summary = node("summary", "More");
+      summary.setAttribute("aria-label", "More actions for " + row.name);
+      summary.dataset.key = key + ":more";
+      more.dataset.key = key + ":menu";
+      const remove = rowButton("Remove", row.name, key + ":remove", () => {
+        const dependants = row.uses.map(use => node("p", use.server + " uses this credential for its " + use.header + " header."));
+        dependants.push(node("p", row.uses.length
+          ? "Change those server references before removing this credential."
+          : "No server references are listed for this credential."));
+        removeDialog(row.name, dependants, remove,
+          targetId => changeCredential(data.revision, {action: "remove", ...target}, targetId), "refresh-credentials");
+      });
+      remove.setAttribute("aria-haspopup", "dialog");
+      more.append(summary, remove);
+      actions.append(rowButton("Rotate", row.name, key + ":rotate",
+        () => credentialForm(data.revision, {action: "rotate", ...target})), more);
     }
     const uses = node("div");
     for (const use of row.uses) {
@@ -825,55 +1025,50 @@ function renderCatalog() {
           node("pre", JSON.stringify({input: tool.input_schema, output: tool.output_schema}, null, 2)));
         descriptor.append(details);
       }
-      const toggle = button(tool.exposed ? "Hide" : "Expose", () => change({
+      const toggle = rowButton(tool.exposed ? "Hide" : "Show", tool.name,
+        JSON.stringify(["visibility", server.name, tool.name]), () => change({
         action: "exposure", name: server.name, tool: tool.name, exposed: !tool.exposed,
       }));
-      toggle.setAttribute("aria-label", toggle.textContent + " " + tool.name);
-      rows.push([descriptor, tool.classification || "Unknown", toggle]);
+      toggle.setAttribute("aria-label", "Show " + tool.name + " from " + server.name);
+      toggle.setAttribute("aria-pressed", String(tool.exposed));
+      toggle.title = toggle.textContent + " " + tool.name;
+      rows.push([descriptor, {read: "Read-only", write: "Can change things"}[tool.classification] ?? "Unknown", toggle]);
     }
   }
   replaceView(document.getElementById("catalog"),
-    table(["Capability", "Class", "Exposure"], rows, "No capabilities match.")
+    table(["Tool", "Type", "Visibility"], rows, "No tools match.")
   );
 }
 
-function policySelect(label, options, value, payload) {
-  const select = node("select");
-  select.setAttribute("aria-label", label);
-  for (const [key, text] of options) select.add(new Option(text, key));
-  select.value = value;
-  select.addEventListener("change", async () => {
-    const denied = select.value === "inherit" ? null : select.value === "deny";
-    if (!await change({...payload, action: "policy", deny_writes: denied})) select.value = value;
+function renderWriteBlocks() {
+  const sections = state.servers.map(server => {
+    const key = "policy:" + server.name;
+    const section = node("section", undefined, "server-card");
+    section.dataset.rowKey = key;
+    section.append(node("h3", server.name, "mono"), serverWriteBlock(server, key));
+    return section;
   });
-  return select;
+  const apps = (state.app_servers ?? []).map(appServerCard);
+  if (apps.length) sections.push(appGroup(apps));
+  replaceView(document.getElementById("policies"), ...(sections.length ? sections : [
+    emptyState("No servers configured.", "muted"),
+  ]));
 }
 
 function renderPolicy() {
-  const options = [["deny", "Deny"], ["allow", "Allow"]];
-  const rows = [];
-  for (const server of state.servers) {
-    const denied = server.settings.deny_writes !== false;
-    rows.push([server.name, "All writes", policySelect(server.name + " writes", options,
-      denied ? "deny" : "allow", {name: server.name})]);
-    for (const tool of server.tools) {
-      const selected = server.settings.expose === "all" || server.settings.expose.includes(tool.name);
-      if (!selected) continue;
-      const override = server.settings.capabilities?.[tool.name]?.deny_writes;
-      rows.push([server.name, capabilityName(tool.name), policySelect(server.name + " " + tool.name + " writes",
-        [["inherit", "Inherit · " + (denied ? "deny" : "allow")], ...options],
-        override === undefined ? "inherit" : override ? "deny" : "allow",
-        {name: server.name, tool: tool.name})]);
-    }
-  }
-  replaceView(document.getElementById("policies"),
-    table(["Server", "Scope", "Writes"], rows, "Add a server to configure write allowances.")
-  );
+  renderWriteBlocks();
   const limits = document.getElementById("limits");
   const blocks = state.servers.map(server => limitBlock(server.name, server.name,
-    state.limits.servers[server.settings.namespace], server.settings.limits ?? {}));
-  replaceView(limits, limitBlock("Global", null, state.limits.global, state.overrides), ...blocks);
+    state.limits.servers[server.settings.namespace] ?? state.limits.global, server.settings.limits ?? {}));
+  replaceView(limits, limitBlock("All servers", null, state.limits.global, state.overrides), ...blocks);
 }
+
+const limitNames = {
+  run_deadline: "Time limit per run (seconds)",
+  call_timeout: "Time limit per call (seconds)",
+  max_calls: "Most tool calls per run",
+  max_output_bytes: "Largest result (KB)",
+};
 
 function limitBlock(title, name, effective, overrides) {
   const form = node("form", undefined, "limit-block");
@@ -884,21 +1079,26 @@ function limitBlock(title, name, effective, overrides) {
     const input = node("input");
     input.type = "number";
     input.min = "0";
-    input.step = key.endsWith("timeout") || key.endsWith("deadline") ? "any" : "1";
-    input.value = overrides[key] ?? "";
-    input.placeholder = "Inherit";
-    input.setAttribute("aria-label", title + " " + key + " override");
+    const scale = key === "max_output_bytes" ? 1024 : 1;
+    input.step = key === "max_calls" ? "1" : "any";
+    input.name = key;
+    input.value = overrides[key] === undefined ? "" : overrides[key] / scale;
+    input.defaultValue = input.value;
+    input.placeholder = "Use default";
+    input.setAttribute("aria-label", limitNames[key] + " for " + title);
     fields[key] = input;
     input.classList.add("mono");
-    return [node("code", key, "mono"), node("span", limit.value, "mono"), limit.source, input];
+    return [limitNames[key], node("span", limit.value / scale, "mono"),
+      {default: "Built-in default", global: "All servers", server: "This server"}[limit.source], input];
   });
   const actions = node("div", undefined, "actions");
   actions.append(node("button", "Save limits", "primary"));
-  form.append(table(["Limit", "Effective", "Source", "Override"], rows, ""), actions);
+  form.append(table(["Limit", "In use", "Set by", "New value"], rows, ""), actions);
   form.addEventListener("submit", event => {
     event.preventDefault();
     const values = Object.entries(fields).filter(([, field]) => field.value !== "");
-    change({action: "limits", name, limits: Object.fromEntries(values.map(([key, field]) => [key, field.valueAsNumber]))});
+    change({action: "limits", name, limits: Object.fromEntries(values.map(([key, field]) =>
+      [key, key === "max_output_bytes" ? Math.round(field.valueAsNumber * 1024) : field.valueAsNumber]))});
   });
   return form;
 }
@@ -1888,7 +2088,10 @@ setInterval(async () => {
         state = next;
         renderHealth();
         if (page === "servers") renderServers();
-        else renderCatalog();
+        else {
+          renderWriteBlocks();
+          renderCatalog();
+        }
       }
     } catch {
       // The status line reports contact changes independently of this view.

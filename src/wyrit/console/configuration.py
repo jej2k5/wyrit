@@ -246,7 +246,8 @@ class Configuration:
 
             if self.path.read_bytes() != original:
                 raise ConfigError("The file changed during the edit. Refresh and try again.")
-            canonical = _stage(self.path, _toml(data))
+            saved = _toml(data)
+            canonical = _stage(self.path, saved)
             try:
                 os.replace(canonical, candidate)
             finally:
@@ -273,7 +274,7 @@ class Configuration:
                     rollback.unlink(missing_ok=True)
                 self.host.reload(self.path)
                 raise
-            return {"message": "Configuration saved."}
+            return {"message": "Configuration saved.", "revision": sha256(saved).hexdigest()}
         finally:
             candidate.unlink(missing_ok=True)
 
@@ -289,21 +290,23 @@ class Configuration:
         elif action == "enabled":
             server["enabled"] = request.get("enabled")
         elif action == "policy":
-            tool = request.get("tool")
-            denied = request.get("deny_writes")
-            if tool is None:
-                server["deny_writes"] = denied
-            elif isinstance(tool, str):
-                policies = server.setdefault("capabilities", {})
-                policy = policies.setdefault(tool, {})
-                if denied is None:
-                    policy.pop("deny_writes", None)
-                    if not policy:
-                        del policies[tool]
+            self._set_write_policy(server, request.get("tool"), request.get("deny_writes"))
+        elif action == "write_policies":
+            changes = request.get("changes")
+            if (not isinstance(changes, list) or not changes
+                    or any(not isinstance(change, dict) or "deny_writes" not in change
+                           or (change.get("tool") is not None and not isinstance(change["tool"], str))
+                           or (change["deny_writes"] is not None and type(change["deny_writes"]) is not bool)
+                           for change in changes)):
+                raise ConfigError("Select valid write settings.")
+            if len({change.get("tool") for change in changes}) != len(changes):
+                raise ConfigError("Set writes once per tool or server.")
+            for change in changes:
+                tool, denied = change.get("tool"), change["deny_writes"]
+                if tool is None and denied is None:
+                    server.pop("deny_writes", None)
                 else:
-                    policy["deny_writes"] = denied
-            else:
-                raise ConfigError("Select a capability.")
+                    self._set_write_policy(server, tool, denied)
         elif action == "exposure":
             tool, exposed = request.get("tool"), request.get("exposed")
             if not isinstance(tool, str) or type(exposed) is not bool:
@@ -322,3 +325,20 @@ class Configuration:
                 server.pop("exclude", None)
         else:
             raise ConfigError("Choose a supported configuration action.")
+
+    @staticmethod
+    def _set_write_policy(server, tool, denied):
+        if tool is None:
+            server["deny_writes"] = denied
+        elif isinstance(tool, str):
+            if denied is None:
+                policies = server.get("capabilities", {})
+                policy = policies.get(tool)
+                if policy is not None:
+                    policy.pop("deny_writes", None)
+                    if not policy:
+                        del policies[tool]
+            else:
+                server.setdefault("capabilities", {}).setdefault(tool, {})["deny_writes"] = denied
+        else:
+            raise ConfigError("Select a tool.")

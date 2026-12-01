@@ -34,6 +34,9 @@
   </div></div>
   <div id="health" class="health" hidden aria-label="Server health"></div>
   <p id="message" role="status" aria-live="polite" hidden></p>
+  <div id="write-status" role="status" aria-live="polite"></div>
+  <dialog id="write-dialog" class="action-dialog" aria-labelledby="write-dialog-title"></dialog>
+  <dialog id="remove-dialog" class="action-dialog" aria-labelledby="remove-dialog-title"></dialog>
   <div id="control-room" class="control-room" hidden>
     <div>
       <section id="overview" hidden>
@@ -45,7 +48,6 @@
       </section>
       <section id="servers" hidden>
         <div id="server-list"></div>
-        <dialog id="remove-server" aria-labelledby="remove-server-title"></dialog>
         <form id="editor" hidden>
           <h2 id="editor-title">Server settings</h2>
           <div class="fields">
@@ -101,14 +103,17 @@
       was unchanged. Keep header values out of your notes.</p>
   </section>
   <section id="worklets" hidden></section>
-  <section id="capabilities" hidden>
-    <div class="toolbar"><label>Search capabilities<input id="query" type="search" autocomplete="off"></label></div>
-    <div id="catalog"></div>
-  </section>
   <section id="policy" hidden>
-    <div class="toolbar"><h2>Write allowances</h2></div>
+    <h2>Writes by server</h2>
     <div id="policies"></div>
-    <div class="toolbar"><h2>Execution limits</h2></div>
+  </section>
+  <section id="capabilities" hidden>
+    <div class="toolbar">
+      <h2>Tools agents see</h2>
+      <label>Search tools<input id="query" type="search" autocomplete="off"></label>
+    </div>
+    <div id="catalog"></div>
+    <h2>Limits</h2>
     <div id="limits"></div>
   </section>
   <section id="monitor" hidden>

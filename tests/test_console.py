@@ -383,8 +383,8 @@ X-Desktop = { secret = "current" }
             "/servers": "No servers configured.",
             "/credentials": "No credentials found.",
             "/mcpxy": "No live checks recorded.",
-            "/capabilities": "No capabilities match.",
-            "/policy": "No capabilities match.",
+            "/capabilities": "No tools match.",
+            "/policy": "No tools match.",
             "/worklets": "No worklets waiting for review.",
             "/runs": "No recorded runs.",
             "/monitor": "No recorded runs.",
@@ -688,6 +688,45 @@ X-Desktop = { secret = "current" }
         self.assertEqual(self.host.ids, ())
         self.assertEqual(json.loads(self.request("/api/state")[1])["servers"][0]["health"], "disabled")
         self.assertEqual(self.change("remove", name="peer")[0], 200)
+
+    def test_write_policy_batch_and_undo_preserve_settings(self):
+        settings = {
+            "namespace": "peer", "transport": "http", "enabled": False,
+            "url": "https://peer.invalid/mcp", "expose": ["update", "delete"],
+            "capabilities": {"update": {"classification": "write", "deny_writes": True}},
+        }
+        self.assertEqual(self.change("save", name="peer", settings=settings)[0], 200)
+        original = self.path.read_bytes()
+        revision = json.loads(self.request("/api/state")[1])["revision"]
+
+        def apply(changes, revision=revision):
+            return self.change("write_policies", name="peer", revision=revision, changes=changes)
+
+        for invalid in ({"tool": "delete", "deny_writes": 1}, {"tool": "other", "deny_writes": False}):
+            self.assertEqual(apply([{"tool": "update", "deny_writes": False}, invalid])[0], 400)
+            self.assertEqual(self.path.read_bytes(), original)
+
+        status, result, _ = apply([
+            {"tool": "update", "deny_writes": False},
+            {"tool": "delete", "deny_writes": False},
+        ])
+        self.assertEqual(status, 200)
+        enabled = tomllib.loads(self.path.read_text())["servers"]["peer"]
+        self.assertEqual(enabled, {**settings, "capabilities": {
+            "update": {"classification": "write", "deny_writes": False},
+            "delete": {"deny_writes": False},
+        }})
+        undo = [{"tool": "update", "deny_writes": True}, {"tool": "delete", "deny_writes": None}]
+        self.assertEqual(apply(undo)[0], 400)
+        self.assertEqual(tomllib.loads(self.path.read_text())["servers"]["peer"], enabled)
+        self.assertEqual(apply(undo, json.loads(result)["revision"])[0], 200)
+        self.assertEqual(self.path.read_bytes(), original)
+
+        status, result, _ = apply([{"deny_writes": False}])
+        self.assertEqual(status, 200)
+        self.assertIs(tomllib.loads(self.path.read_text())["servers"]["peer"]["deny_writes"], False)
+        self.assertEqual(apply([{"deny_writes": None}], json.loads(result)["revision"])[0], 200)
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_header_secret_remains_in_environment(self):
         secret = "ghp_" + "x" * 36

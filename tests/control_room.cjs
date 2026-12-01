@@ -12,12 +12,19 @@ class Element {
   listeners = {};
   defaultChecked = false;
   defaultValue = "";
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  append(...children) {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  get firstElementChild() { return this.children[0]; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.onclose?.(); }
+  remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
   querySelectorAll() { return this.controls ?? []; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, listener) { this.listeners[name] = listener; }
-  dispatchEvent(event) { this.listeners[event.type]?.(); }
+  dispatchEvent(event) { return this.listeners[event.type]?.(event); }
   focus() { document.activeElement = this; }
 }
 
@@ -132,3 +139,140 @@ assert.equal(checkboxChanges, 1);
 assert.equal(root.controls[2].value, "in progress");
 assert.equal(document.activeElement, root.controls[2]);
 assert.deepEqual([window.scrollX, window.scrollY], [2, 180]);
+
+async function deliberateWrites() {
+  let now = 100;
+  let timer;
+  const writes = [];
+  Object.assign(context, {
+    Date: {now: () => now},
+    setTimeout(run, delay) { assert.equal(delay, 10000); timer = run; },
+    clearTimeout() { timer = undefined; },
+    Option: class extends Element {
+      constructor(text, value) {
+        super("option");
+        Object.assign(this, {textContent: text, value});
+      }
+    },
+    message() {},
+    request: async (path, payload) => {
+      assert.equal(path, "/api/config");
+      writes.push(JSON.parse(JSON.stringify(payload)));
+      return {revision: "saved-" + writes.length};
+    },
+    refresh: async () => {},
+    refreshOverview: async () => {},
+    change: async () => { throw new Error("Removal must wait for confirmation"); },
+  });
+  vm.runInContext("let busy = false;", context);
+  const content = document.getElementById("content");
+  const trigger = Object.assign(new Element("button"), {dataset: {key: "server:peer:change"}});
+  content.controls = [trigger];
+  const server = {
+    name: "peer", settings: {expose: "all", capabilities: {update: {deny_writes: true}}},
+    tools: [
+      {name: "lookup", classification: "read", exposed: true},
+      {name: "update", classification: "write", exposed: true},
+      {name: "delete", classification: "write", exposed: true},
+    ],
+  };
+  const writeDialog = document.getElementById("write-dialog");
+  const descendants = element => [element, ...element.children.flatMap(descendants)];
+  const control = (root, name) => descendants(root).find(item => item.tagName === "BUTTON" && item.textContent === name);
+  const click = (root, name) => control(root, name).dispatchEvent({type: "click"});
+  const choose = (name, value) => {
+    const field = descendants(writeDialog).find(item => item.tagName === "LABEL" && item.textContent === name);
+    field.firstElementChild.value = value;
+    field.firstElementChild.dispatchEvent({type: "change"});
+  };
+
+  context.openWriteDialog(server, "original", trigger);
+  assert.equal(document.activeElement, control(writeDialog, "Cancel"));
+  const lookup = descendants(writeDialog).find(item => item.tagName === "LI" && item.firstElementChild.textContent === "lookup");
+  assert.deepEqual(descendants(lookup).slice(1).map(item => item.textContent), ["lookup", "Read-only tool"]);
+  choose("Writes for update", "allow");
+  choose("Writes for delete", "allow");
+  await click(writeDialog, "Save write settings");
+  assert.equal(writes.length, 0);
+  assert.equal(document.activeElement, control(writeDialog, "Cancel"));
+  const copy = descendants(writeDialog).map(item => item.textContent).filter(Boolean);
+  assert(copy.includes("Allow writes on peer?"));
+  assert(copy.includes("update") && copy.includes("delete"));
+  assert(copy.includes("This applies to the agents’ next request."));
+  assert.equal(control(writeDialog, "Allow writes on 2 tools").className, "warn-action");
+
+  const refreshed = Object.assign(new Element("button"), {dataset: {...trigger.dataset}});
+  content.controls = [refreshed];
+  await click(writeDialog, "Allow writes on 2 tools");
+  assert.equal(document.activeElement, refreshed);
+  assert.deepEqual(writes[0], {action: "write_policies", name: "peer", revision: "original",
+    changes: [{tool: "update", deny_writes: false}, {tool: "delete", deny_writes: false}]});
+  const status = document.getElementById("write-status");
+  now += 9999;
+  await click(status, "Undo");
+  assert.deepEqual(writes[1], {action: "write_policies", name: "peer", revision: "saved-1",
+    changes: [{tool: "update", deny_writes: true}, {tool: "delete", deny_writes: null}]});
+
+  server.settings.capabilities.update.deny_writes = false;
+  context.openWriteDialog(server, "saved-2", refreshed);
+  choose("Writes for update", "deny");
+  await click(writeDialog, "Save write settings");
+  assert.equal(writeDialog.open, false);
+  assert.deepEqual(writes[2].changes, [{tool: "update", deny_writes: true}]);
+  now += 10000;
+  timer();
+  assert.equal(control(status, "Undo"), undefined);
+  assert.equal(writes.length, 3);
+
+  context.openWriteDialog(server, "saved-3", refreshed);
+  choose("Writes for update", "allow");
+  await click(writeDialog, "Cancel");
+  assert.equal(writes.length, 3);
+  assert.equal(document.activeElement, refreshed);
+
+  context.openWriteDialog(server, "saved-3", refreshed);
+  choose("Writes for delete", "allow");
+  let prevented = false;
+  writeDialog.oncancel({preventDefault() { prevented = true; }});
+  assert.equal(prevented, false);
+  writeDialog.close();
+  assert.equal(writes.length, 3);
+  assert.equal(document.activeElement, refreshed);
+
+  const removal = document.getElementById("remove-dialog");
+  context.removeServer(server, refreshed);
+  assert.equal(document.activeElement, control(removal, "Cancel"));
+  assert.equal(control(removal, "Remove peer").className, "destructive");
+  assert(descendants(removal).some(item => item.tagName === "LI" && item.textContent === "lookup"));
+  await click(removal, "Cancel");
+  assert.equal(removal.open, false);
+  assert.equal(document.activeElement, refreshed);
+  vm.runInContext(slice("async function changeCredential(", "function addHeader("), context);
+  context.table = (_headers, rows) => {
+    const result = new Element("div");
+    for (const row of rows) result.append(row.at(-1));
+    return result;
+  };
+  context.request = async (path, payload) => {
+    assert.equal(path, "/api/credentials");
+    assert.equal(payload, undefined);
+    return {revision: "credential-revision",
+      stores: [{alias: "local", writable: true, available: true}],
+      credentials: [{store: "local", name: "harbor-reference", updated: null,
+        present: null, uses: [{server: "harbor-tickets", header: "Authorization"}]}]};
+  };
+  window.location = {hash: ""};
+  await context.renderCredentials();
+  const list = document.getElementById("credential-list");
+  const removeCredential = control(list, "Remove");
+  assert.equal(removeCredential.parent.tagName, "DETAILS");
+  content.controls = [removeCredential];
+  await click(list, "Remove");
+  assert.equal(document.activeElement, control(removal, "Cancel"));
+  assert.equal(control(removal, "Remove harbor-reference").className, "destructive");
+  assert(descendants(removal).some(item => item.textContent?.includes("harbor-tickets uses this credential for its Authorization header.")));
+  await click(removal, "Cancel");
+  assert.equal(document.activeElement, removeCredential);
+  assert(!/\bconfirm\s*\(/.test(code));
+}
+deliberateWrites().catch(error => { process.exitCode = 1; console.error(error); });
