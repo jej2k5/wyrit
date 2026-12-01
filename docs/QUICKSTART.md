@@ -79,3 +79,5 @@ Wyrit returns `Hello, Ada!`. In **Runs**, open the newest row to see the source 
 Continue to [Worklets](WORKLETS.md) to record and approve a script built from this tool.
 
 For write settings, limits, and worklet review, see the [Console guide](CONSOLE.md). Run `wyrit demo` to try those flows with fictional data.
+
+See the [how-to guides](how-to/README.md) for specific tasks.
