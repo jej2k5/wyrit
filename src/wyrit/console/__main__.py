@@ -102,7 +102,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.send_header("Location", location)
         self.send_header("Content-Security-Policy",
                          f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-                         "font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+                         "font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -135,6 +135,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     .replace("@NONCE@", nonce).replace("@TOKEN@", self.server.change_token)
                     .replace("@STYLE@", asset("console.css")).replace("@SCRIPT@", asset("console.js")))
             self.reply(200, html.encode(), "text/html; charset=utf-8", nonce)
+        elif self.path == "/assets/favicon.svg":
+            self.reply(200, ASSETS.joinpath("favicon.svg").read_bytes(), "image/svg+xml")
         elif self.path == FONT:
             self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
         elif self.path == "/api/cli-status":

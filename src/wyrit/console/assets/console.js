@@ -156,16 +156,28 @@ async function refresh() {
 async function renderMCPxy() {
   const data = await request("/api/mcpxy");
   const pairing = data.pairing || {};
+  const reload = document.getElementById("refresh-mcpxy");
+  reload.disabled = !data.pairing;
+  if (data.pairing) reload.removeAttribute("aria-describedby");
+  else reload.setAttribute("aria-describedby", "refresh-mcpxy-reason");
+  document.getElementById("refresh-mcpxy-reason").hidden = Boolean(data.pairing);
   const pairForm = document.getElementById("mcpxy-pair");
   const checkForm = document.getElementById("mcpxy-check");
 
-  function field(label, input, value) {
+  function field(label, input, value, hint) {
     const wrapper = node("label", label);
     if (value !== undefined) {
       input.value = value;
       if (input.tagName !== "SELECT") input.defaultValue = value;
     }
     wrapper.append(input);
+    if (hint) {
+      const description = node("small", hint, "muted");
+      description.id = "hint-" + label.toLowerCase().replaceAll(" ", "-");
+      input.setAttribute("aria-label", label);
+      input.setAttribute("aria-describedby", description.id);
+      wrapper.append(description);
+    }
     return wrapper;
   }
 
@@ -200,20 +212,20 @@ async function renderMCPxy() {
   save.type = "submit";
   save.disabled = !data.stores.length;
   const fields = node("div", undefined, "fields");
-  fields.append(field("HTTPS base URL", base, pairing.base_url || ""),
-    field("Upstream slug", upstream, pairing.upstream || ""),
-    field("Credential store", store, pairing.store),
-    field("Proxy credential name", secret, pairing.secret || ""));
+  fields.append(field("MCPxy address", base, pairing.base_url || "", "Enter the HTTPS address of your MCPxy instance."),
+    field("Upstream name", upstream, pairing.upstream || "", "Use the name shown in MCPxy."),
+    field("Credential store", store, pairing.store, "Choose the store that holds the credential."),
+    field("Credential for MCPxy", secret, pairing.secret || "", "Enter the name of the saved credential."));
   replaceView(pairForm, node("h2", "Pair MCPxy"),
     fields, save);
-  if (!data.stores.length) pairForm.append(node("p", "Configure a credential store to pair MCPxy.", "muted"));
+  if (!data.stores.length) pairForm.append(node("p", "Set up a credential store before pairing MCPxy.", "muted"));
   pairForm.onsubmit = event => submit(event, () => ({action: "pair",
     base_url: base.value.trim(), upstream: upstream.value.trim(), store: store.value, secret: secret.value.trim(),
   }), "Saving pairing…");
 
   replaceView(document.getElementById("mcpxy-tools"), table(["Tool", "Classification"],
-    data.tools.map(tool => [tool.name, tool.classification]),
-    data.pairing ? "No tools discovered. Connection status is " + data.health + "." : "Save a pairing to discover tools."));
+    data.tools.map(tool => [tool.name, labelFor(tool.classification)]),
+    data.pairing ? "No tools found. " + labelFor(data.health) + "." : "Save a pairing to discover tools."));
 
   function probe(classification) {
     const tool = node("select");
@@ -225,7 +237,7 @@ async function renderMCPxy() {
     const fields = node("fieldset");
     const inputs = node("div", undefined, "fields");
     inputs.append(field("Tool", tool), field("Arguments (JSON object)", args, "{}"));
-    fields.append(node("legend", classification === "read" ? "Read probe" : "Write denial probe"), inputs, schema);
+    fields.append(node("legend", classification === "read" ? "Check a read" : "Check that writes are blocked"), inputs, schema);
     function showSchema() {
       const item = options.find(option => option.name === tool.value);
       schema.hidden = !item;
@@ -265,7 +277,7 @@ async function renderMCPxy() {
     const check = node("button", "Run live check", "primary");
     check.type = "submit";
     replaceView(checkForm, node("h2", "Run a live check"),
-      node("p", "Use a test upstream with read-only upstream credentials. Keep MCPxy's write deny policy enabled. Wyrit dispatches the selected write once and it may take effect if MCPxy allows it.", "prose"),
+      node("p", "Use a test upstream with read-only credentials. Keep writes blocked in MCPxy. Wyrit sends the selected write once. It may take effect if MCPxy allows it.", "prose"),
       read.fields, write.fields,
       confirmation, check);
     checkForm.onsubmit = event => submit(event, () => ({action: "check",
@@ -282,10 +294,17 @@ async function renderMCPxy() {
   }
   if (latest) {
     rows.push(node("p", new Date(latest.time * 1000).toLocaleString() + " · " + latest.url + " · " + latest.upstream));
+    const names = ["Find tools", "Run a read through Wyrit", "Check that MCPxy blocks writes", "Check the sandbox"];
     rows.push(table(["Step", "Status", "Evidence", "Wyrit run ID"],
       latest.steps.map((step, index) => {
         const id = latest.run_ids[["discovery", "read", "write", "guest"][index]];
-        return [step.name, step.status, step.evidence, id ? runLink(id, {q: id}) : "—"];
+        const evidence = step.evidence
+          .replace("Wyrit recorded a dispatched DENIED / WRITE_POLICY response.", "MCPxy blocked the write.")
+          .replace("Wyrit did not confirm a downstream WRITE_POLICY denial.", "Wyrit could not confirm that MCPxy blocked the write.")
+          .replace(/The selected tool is classified as (read|write)\./,
+            (_, value) => "Selected tool type: " + labelFor(value) + ".");
+        return [names[index] ?? step.name, labelFor(step.status), evidence,
+          id ? runLink(id, {q: id}, "View run " + id) : "—"];
       }), ""));
   }
   replaceView(report, ...rows);
@@ -315,18 +334,61 @@ async function change(payload, target = "message") {
   }
 }
 
+const labels = {
+  SUCCESS: "Succeeded", SUCCEEDED: "Succeeded", FAILED: "Failed", DENIED: "Blocked",
+  UNKNOWN: "Outcome unknown", WRITE_DENIED: "Write blocked", TIMED_OUT: "Timed out", CANCELLED: "Cancelled",
+  runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
+  rejected: "Rejected", retired: "Retired", connected: "Connected", connecting: "Connecting",
+  down: "Down", disabled: "Disabled", not_used: "Not used yet", not_running: "Not running",
+  http: "Web address", stdio: "Local program", read: "Read-only", write: "Can change things",
+  file: "File", env: "Environment", auto: "Automatic", keychain: "Keychain",
+  libsecret: "Secret Service", wincred: "Windows Credential Manager", systemd: "systemd",
+  aws: "AWS Secrets Manager", gcp: "Google Secret Manager", azure: "Azure Key Vault",
+  vault: "HashiCorp Vault", "1password": "1Password",
+  pass: "Passed", fail: "Failed", skipped: "Skipped", approved: "Approved",
+  approve: "Approved", reject: "Rejected", retire: "Retired", restore: "Restored to review", revoke: "Approval revoked",
+  CONNECTION_DROP: "The connection dropped", QUEUE_TIMEOUT: "The call timed out while waiting",
+  WRITE_POLICY: "Blocked by write policy", TOOL_ERROR: "Tool reported an error",
+  DISPATCH_UNAVAILABLE: "Tool unavailable", INVALID_ARGUMENTS: "Invalid tool arguments",
+  WORKLET_UNDECLARED: "Tool missing from the worklet declaration", OUTCOME_UNKNOWN: "Outcome unknown",
+  INVALID_RESULT: "Invalid tool result", CALL_TIMEOUT: "Tool call timed out",
+  RESULT_TOO_LARGE: "Tool result was too large",
+};
+function labelFor(value) {
+  return Object.hasOwn(labels, value) ? labels[value] : "Unrecognized";
+}
 const healthStates = {
-  connected: ["●", "Connected", "ok"],
-  connecting: ["◐", "Connecting", "warn"],
-  pending: ["◐", "Pending reload", "warn"],
-  down: ["×", "Down", "error"],
-  disabled: ["–", "Disabled", "denied"],
-  not_used: ["–", "Not used yet", "muted"],
-  not_running: ["–", "Not running", "muted"],
+  connected: ["●", "ok"], connecting: ["◐", "warn"], pending: ["◐", "warn"],
+  down: ["×", "error"], disabled: ["–", "denied"], not_used: ["–", "muted"],
+  not_running: ["–", "muted"],
 };
 
+const iconPaths = {
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
+  key: "M12 15a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M11 12l9-9M17 6l3 3M15 8l2 2",
+  ledger: "M4 4h16v16H4z M8 9h8M8 13h8M8 17h5",
+  system: "M3 4h18v12H3z M8 21h8 M12 16v5",
+  light: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
+  dark: "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11z",
+  screen: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M8 21h8",
+  terminal: "M4 17l6-6-6-6M12 19h8",
+  play: "M5 4l14 8-14 8z",
+  braces: "M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0z M9 10l-2 2 2 2M15 10l2 2-2 2",
+};
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "stroke-icon");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", iconPaths[name]);
+  svg.append(path);
+  return svg;
+}
+
 function health(status, count, lastSeen) {
-  const [glyph, label, color] = healthStates[status] || healthStates.pending;
+  const [glyph, color] = healthStates[status] || healthStates.pending;
+  const label = labelFor(status);
   const text = lastSeen != null ? label + " (last seen " + timeLabel(lastSeen) + ")" :
     count === undefined ? label : label + " " + count;
   const element = node("span");
@@ -359,10 +421,18 @@ function rowButton(label, name, key, action, className) {
   return control;
 }
 
-function writeState(names, total, changeControl) {
+function writeState(names, total, changeControl, server) {
+  if (server.health !== "connected") {
+    const policy = server.settings?.deny_writes ?? server.deny_writes;
+    const block = node("div", undefined, "write-state muted");
+    const text = policy == null ? "Write state unknown until it connects" :
+      "Writes " + (policy ? "blocked" : "allowed") + " (from settings) · not connected";
+    block.append(icon("shield"), node("strong", text));
+    if (changeControl) block.append(changeControl);
+    return block;
+  }
   const block = node("div", undefined, "write-state " + (names.length ? "warn" : "ok"));
-  const icon = node("span", undefined, "write-lock");
-  icon.setAttribute("aria-hidden", "true");
+  const shield = icon("shield");
   const words = node("div");
   const title = !names.length ? "Writes blocked" :
     names.length === total ? "Writes allowed" :
@@ -370,7 +440,7 @@ function writeState(names, total, changeControl) {
   words.append(node("strong", title));
   if (!names.length) words.append(node("small", "Read-only for every agent"));
   else if (names.length <= 3) words.append(node("small", names.join(", "), "mono"));
-  block.append(icon, words);
+  block.append(shield, words);
   if (changeControl) block.append(changeControl);
   return block;
 }
@@ -380,11 +450,14 @@ function serverCard(server, key, facts) {
   card.dataset.rowKey = key;
   card.setAttribute("aria-label", server.name);
   const main = node("div");
-  const transport = {http: "web address", stdio: "local program"}[server.transport ?? server.settings?.transport];
+  const value = server.transport ?? server.settings?.transport;
+  const transport = value ? labelFor(value) : "";
   const connection = [server.source ? "from " + server.source : null, transport].filter(Boolean).join(" · ");
   const heading = node("div", undefined, "actions");
   heading.append(node("h3", server.name, "mono"), health(server.health, undefined, server.last_seen),
     node("span", connection, "muted"));
+  const appIcon = {"Claude Code": "terminal", "Claude Desktop": "screen", Cursor: "play", Codex: "braces"}[server.source];
+  if (appIcon) heading.lastElementChild.prepend(icon(appIcon));
   main.append(heading);
   if (facts) main.append(node("p", facts, "muted"));
   if (server.reason) main.append(node("p", server.reason));
@@ -396,8 +469,8 @@ function showDialog(dialog, trigger, initial, fallback = "content") {
   const key = trigger?.dataset.key;
   dialog.onclose = () => {
     dialog.replaceChildren();
-    const current = key && operatorControls(document.getElementById("content"))
-      .find(control => control.dataset.key === key);
+    const controls = operatorControls(document.getElementById("content"));
+    const current = key && controls.find(control => control.dataset.key === key);
     (current || document.getElementById(fallback)).focus({preventScroll: true});
   };
   initial.autofocus = true;
@@ -458,14 +531,33 @@ function writeStatus(text, undo, triggerKey) {
     }
     control.remove();
   };
-  const control = button("Undo", async () => {
+  const control = rowButton("Undo", "write settings for " + undo.name, triggerKey + ":undo", async () => {
     if (Date.now() >= expires) {
       removeUndo();
       return;
     }
     if (busy) return;
-    removeUndo();
-    if (await saveWriteSettings(undo, "message")) writeStatus("Restored write settings for " + undo.name + ".");
+    const {unlocked, unlockDefault, ...payload} = undo;
+    const restore = async target => {
+      if (!await saveWriteSettings(payload, target)) return false;
+      removeUndo();
+      writeStatus("Restored write settings for " + undo.name + ".");
+      return true;
+    };
+    if (unlockDefault || unlocked.length) {
+      const dialog = document.getElementById("write-dialog");
+      const notice = node("p");
+      notice.id = "write-dialog-message";
+      notice.setAttribute("role", "status");
+      notice.hidden = true;
+      const cancel = button("Cancel", () => dialog.close());
+      showWriteConfirmation(dialog, undo.name, unlocked, unlockDefault, cancel, notice, async () => {
+        if (await restore(notice.id)) dialog.close();
+      });
+      showDialog(dialog, control, cancel);
+    } else {
+      await restore("message");
+    }
   });
   status.append(control);
   writeUndoTimer = setTimeout(removeUndo, 10000);
@@ -500,6 +592,28 @@ function writeChoice(label, selected, options) {
   select.value = selected;
   field.append(select);
   return {field, select, selected};
+}
+
+function showWriteConfirmation(dialog, name, unlocked, unlockDefault, cancel, notice, apply) {
+  const title = node("h2", "Allow writes on " + name + "?");
+  title.id = "write-dialog-title";
+  const allTools = "Allow writes on every tool " + name + " has, including tools it adds later";
+  const label = unlockDefault && !unlocked.length ? allTools :
+    "Allow writes on " + unlocked.length + (unlocked.length === 1 ? " tool" : " tools");
+  const confirm = button(label, async () => {
+    if (busy) return;
+    confirm.disabled = cancel.disabled = true;
+    try { await apply(); } finally { confirm.disabled = cancel.disabled = false; }
+  }, "warn-action");
+  dialog.oncancel = event => {
+    if (confirm.disabled) event.preventDefault();
+  };
+  const actions = node("div", undefined, "actions");
+  actions.append(cancel, confirm);
+  dialog.replaceChildren(title, node("p", "This applies to the agents’ next request."),
+    ...(unlocked.length ? [toolList(unlocked)] : []),
+    ...(unlockDefault && unlocked.length ? [node("p", "The server default also allows writes for future tools without their own setting.")] : []),
+    actions, notice);
 }
 
 function openWriteDialog(server, revision, trigger) {
@@ -575,20 +689,14 @@ function openWriteDialog(server, revision, trigger) {
       controls.forEach(control => { control.disabled = true; });
       const saved = await saveWriteSettings({name: server.name, revision, changes}, notice.id, savedRevision => {
         writeStatus(server.name + ". " + summary,
-          {name: server.name, revision: savedRevision, changes: previous}, trigger.dataset.key);
+          {name: server.name, revision: savedRevision, changes: previous,
+            unlocked: blocked, unlockDefault: defaultAllowed && !allowDefault}, trigger.dataset.key);
       });
       if (saved) dialog.close();
       controls.forEach(control => { control.disabled = false; });
     };
     if (unlocked.length || unlockDefault) {
-      title.textContent = "Allow writes on " + server.name + "?";
-      const confirm = button("Allow writes on " + unlocked.length + (unlocked.length === 1 ? " tool" : " tools"),
-        apply, "warn-action");
-      actions.replaceChildren(cancel, confirm);
-      dialog.replaceChildren(title, node("p", "This applies to the agents’ next request."),
-        ...(unlocked.length ? [toolList(unlocked)] : []),
-        ...(unlockDefault ? [node("p", "Tools that use the server default will also be allowed to write when discovered.")] : []),
-        actions, notice);
+      showWriteConfirmation(dialog, server.name, unlocked, unlockDefault, cancel, notice, apply);
       cancel.focus();
     } else {
       return apply();
@@ -611,7 +719,7 @@ function serverWriteBlock(server, key) {
     () => openWriteDialog(server, revision, control));
   control.setAttribute("aria-haspopup", "dialog");
   const names = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
-  return writeState(names, server.write_tools, control);
+  return writeState(names, server.write_tools, control, server);
 }
 
 function configuredServerCard(server) {
@@ -632,11 +740,11 @@ function configuredServerCard(server) {
   const summary = node("summary", "More");
   summary.setAttribute("aria-label", "More actions for " + server.name);
   const enabled = server.settings.enabled !== false;
-  const remove = rowButton("Remove", server.name, key + ":remove", () => removeServer(server, remove));
+  const remove = rowButton("Remove", server.name, key + ":remove", () => removeServer(server, remove), "destructive");
   remove.setAttribute("aria-haspopup", "dialog");
   more.append(summary, rowButton(enabled ? "Disable" : "Enable", server.name, key + ":enabled",
     () => change({action: "enabled", name: server.name, enabled: !enabled})),
-    remove);
+    node("hr"), remove);
   actions.append(rowButton("Edit", server.name, key + ":edit", () => openEditor(server)), more);
   main.append(actions);
   const writes = serverWriteBlock(server, key);
@@ -684,7 +792,7 @@ function appServerCard(server) {
   }
   if (selectable) controls.append(bulk);
   const writable = server.tools.filter(tool => tool.can_write).map(tool => tool.name);
-  card.append(writeState(writable, server.tools.filter(tool => tool.classification === "write").length));
+  card.append(writeState(writable, server.tools.filter(tool => tool.classification === "write").length, undefined, server));
   if (server.tools.length) card.append(controls);
   return card;
 }
@@ -805,45 +913,51 @@ async function renderCredentials() {
   const storesTable = table(["Store", "Type", "Access", "Availability", "Actions"], data.stores.map(store => {
     const actions = node("div", undefined, "actions");
     if (store.writable && store.available) {
-      actions.append(button("Add", () => credentialForm(data.revision, {action: "add", store: store.alias})));
+      actions.append(rowButton("Add", "credential to " + store.alias, "store:" + store.alias + ":add",
+        () => credentialForm(data.revision, {action: "add", store: store.alias})));
     }
     if (store.managed) actions.append(node("span", "Manage in " + store.managed + "."));
-    actions.append(button("Reload", () => change({action: "reload", store: store.alias})));
-    return [store.alias, store.type, store.writable ? "Writable" : "Read-only",
+    actions.append(rowButton("Reload", store.alias, "store:" + store.alias + ":reload",
+      () => change({action: "reload", store: store.alias})));
+    return [store.alias, labelFor(store.type), store.writable ? "Writable" : "Read-only",
       store.available ? "Available" : store.reason, actions];
   }), "No credential stores configured.");
   replaceView(document.getElementById("credential-stores"), storesTable);
   const rows = data.credentials.map(row => {
     const target = {store: row.store, name: row.name, field: row.field};
     const actions = node("div", undefined, "actions");
-    const test = rowButton("Test", row.name, credentialFragment(row), () => change({action: "test", ...target}));
+    const rowName = data.credentials.filter(item => item.name === row.name).length > 1
+      ? [row.name, row.store ?? "Environment", row.field].filter(Boolean).join(" · ") : row.name;
+    const test = rowButton("Test", rowName, credentialFragment(row), () => change({action: "test", ...target}));
     actions.append(test);
     const store = stores.get(row.store);
     if (store?.writable && store.available) {
       const key = credentialFragment(row);
       const more = node("details", undefined, "server-more");
       const summary = node("summary", "More");
-      summary.setAttribute("aria-label", "More actions for " + row.name);
+      summary.setAttribute("aria-label", "More actions for " + rowName);
       summary.dataset.key = key + ":more";
       more.dataset.key = key + ":menu";
-      const remove = rowButton("Remove", row.name, key + ":remove", () => {
+      const remove = rowButton("Remove", rowName, key + ":remove", () => {
         const dependants = row.uses.map(use => node("p", use.server + " uses this credential for its " + use.header + " header."));
         dependants.push(node("p", row.uses.length
           ? "Change those server references before removing this credential."
           : "No server references are listed for this credential."));
         removeDialog(row.name, dependants, remove,
           targetId => changeCredential(data.revision, {action: "remove", ...target}, targetId), "refresh-credentials");
-      });
+      }, "destructive");
       remove.setAttribute("aria-haspopup", "dialog");
       more.append(summary, remove);
-      actions.append(rowButton("Rotate", row.name, key + ":rotate",
+      actions.append(rowButton("Rotate", rowName, key + ":rotate",
         () => credentialForm(data.revision, {action: "rotate", ...target})), more);
     }
     const uses = node("div");
     for (const use of row.uses) {
       const line = node("div", use.server + " · " + use.header);
       if (row.store === null && row.state !== "Unavailable" && writable.length) {
-        line.append(button("Move", () => credentialForm(data.revision, {action: "move", ...use}, writable)));
+        line.append(rowButton("Move", rowName + " for " + use.server + " " + use.header,
+          JSON.stringify(["move", row.store, row.name, row.field, use.server, use.header]),
+          () => credentialForm(data.revision, {action: "move", ...use}, writable)));
       }
       uses.append(line);
     }
@@ -866,6 +980,7 @@ async function renderCredentials() {
   }
 }
 
+let nextHeaderRow = 0;
 function addHeader(name = "", reference = {}, presence = "") {
   const row = node("div", undefined, "fields");
   function field(label, value, required) {
@@ -916,7 +1031,13 @@ function addHeader(name = "", reference = {}, presence = "") {
     }
   });
   const actions = node("div", undefined, "actions");
-  actions.append(button("Remove header", () => row.remove()), status);
+  const remove = button("Remove header", () => row.remove());
+  const number = ++nextHeaderRow;
+  const nameRemove = () => remove.setAttribute("aria-label", "Remove header " + number +
+    (header.value.trim() ? ": " + header.value.trim() : ""));
+  header.addEventListener("input", nameRemove);
+  nameRemove();
+  actions.append(remove, status);
   row.append(actions);
   document.getElementById("header-rows").append(row);
   if (!name) header.focus();
@@ -999,7 +1120,7 @@ async function submitServer(action) {
   try {
     payload = serverRequest(action);
   } catch (error) {
-    message(error instanceof SyntaxError ? "Check the JSON in Exposure or Arguments." : error.message, "editor-message");
+    message(error instanceof SyntaxError ? "Check the JSON in Tools agents see or Arguments." : error.message, "editor-message");
     return;
   }
   if (await change(payload, "editor-message") && action === "save") {
@@ -1017,7 +1138,7 @@ function renderCatalog() {
       if (![server.name, tool.name, tool.id, tool.description, tool.classification]
         .join(" ").toLowerCase().includes(query)) continue;
       const descriptor = node("div");
-      descriptor.append(node("span", tool.id || server.name + " / " + tool.name, "mono"));
+      descriptor.append(capabilityName(tool.id || server.name + " / " + tool.name));
       if (tool.id) {
         const details = node("details");
         details.append(node("summary", "Schema"),
@@ -1029,10 +1150,10 @@ function renderCatalog() {
         JSON.stringify(["visibility", server.name, tool.name]), () => change({
         action: "exposure", name: server.name, tool: tool.name, exposed: !tool.exposed,
       }));
-      toggle.setAttribute("aria-label", "Show " + tool.name + " from " + server.name);
+      toggle.setAttribute("aria-label", toggle.textContent + " " + tool.name + (tool.exposed ? " from " : " on ") + server.name);
       toggle.setAttribute("aria-pressed", String(tool.exposed));
       toggle.title = toggle.textContent + " " + tool.name;
-      rows.push([descriptor, {read: "Read-only", write: "Can change things"}[tool.classification] ?? "Unknown", toggle]);
+      rows.push([descriptor, labelFor(tool.classification), toggle]);
     }
   }
   replaceView(document.getElementById("catalog"),
@@ -1092,7 +1213,9 @@ function limitBlock(title, name, effective, overrides) {
       {default: "Built-in default", global: "All servers", server: "This server"}[limit.source], input];
   });
   const actions = node("div", undefined, "actions");
-  actions.append(node("button", "Save limits", "primary"));
+  const save = node("button", "Save limits", "primary");
+  save.setAttribute("aria-label", "Save limits for " + title);
+  actions.append(save);
   form.append(table(["Limit", "In use", "Set by", "New value"], rows, ""), actions);
   form.addEventListener("submit", event => {
     event.preventDefault();
@@ -1114,6 +1237,23 @@ let monitorRepeat = false;
 let feedPaused = false;
 const monitorWindow = document.getElementById("monitor-window");
 const activeRunFilters = {};
+function renderOutcomeFilter() {
+  const select = document.getElementById("run-filters").elements.outcome;
+  for (const [title, prefix, values] of [
+    ["Run outcomes", "run", ["SUCCESS", "FAILED", "TIMED_OUT", "CANCELLED"]],
+    ["Call outcomes", "call", ["SUCCEEDED", "FAILED", "DENIED", "WRITE_DENIED", "UNKNOWN"]],
+  ]) {
+    const group = node("optgroup");
+    group.label = title;
+    for (const value of values) group.append(new Option(labelFor(value), prefix + ":" + value));
+    select.append(group);
+  }
+  for (const value of ["SUCCESS", "FAILED", "TIMED_OUT", "CANCELLED", "SUCCEEDED", "DENIED", "WRITE_DENIED", "UNKNOWN"]) {
+    const legacy = new Option(labelFor(value), value);
+    legacy.hidden = true;
+    select.append(legacy);
+  }
+}
 const marks = {SUCCEEDED: ["✓", "ok"], FAILED: ["×", "error"], DENIED: ["⊘", "denied"], UNKNOWN: ["?", "warn"]};
 
 function outcome(value) {
@@ -1122,8 +1262,22 @@ function outcome(value) {
   const [glyph, style] = marks[value] ?? runMarks[value] ?? ["·", "muted"];
   const mark = node("span", glyph, "glyph " + style);
   mark.setAttribute("aria-hidden", "true");
-  label.append(mark, node("span", value));
+  label.append(mark, node("span", labelFor(value)));
   return label;
+}
+
+function recordReason(value) {
+  if (Object.hasOwn(labels, value)) return labelFor(value);
+  return /^[A-Z][A-Z0-9_]+$/.test(value) ? "No details recorded" : value;
+}
+
+function callChip(call, writeBlocked) {
+  const text = writeBlocked ? "write · blocked" : call.outcome === "SUCCEEDED" && call.classification === "read"
+    ? "read · ok" : call.outcome === "SUCCEEDED" && call.classification === "write"
+    ? "write · ok" : labelFor(call.outcome);
+  const color = writeBlocked ? "denied" : call.outcome === "SUCCEEDED" && call.classification === "write"
+    ? "warn" : marks[call.outcome]?.[1] ?? "muted";
+  return node("span", text, "call-chip " + color);
 }
 
 function monitorUrl(path, query) {
@@ -1133,13 +1287,13 @@ function monitorUrl(path, query) {
 function sourceLink(ref) {
   const link = node("a", ref, "mono");
   link.href = monitorUrl("source", {ref});
-  link.setAttribute("aria-label", "Open ledger record " + ref);
+  link.setAttribute("aria-label", "Run record " + ref);
   link.target = "_blank";
   link.rel = "noopener";
   return link;
 }
 
-function sources(refs, label = "Ledger sources") {
+function sources(refs, label = "Run record") {
   if (!refs.length) return "—";
   const details = node("details");
   details.append(node("summary", label));
@@ -1153,11 +1307,29 @@ function sources(refs, label = "Ledger sources") {
 }
 
 function elapsed(seconds) {
-  return seconds == null ? "—" : (seconds * 1000).toFixed(2) + " ms";
+  if (seconds == null) return "—";
+  const duration = Math.max(0, seconds);
+  return duration >= 1 ? Number(duration.toFixed(1)) + " s" :
+    Number((duration * 1000).toFixed(1)) + " ms";
 }
 
 function timeLabel(seconds) {
   return new Date(seconds * 1000).toLocaleString();
+}
+
+function relativeTimeText(seconds) {
+  const age = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
+  const [scale, unit] = [[86400, "day"], [3600, "hour"], [60, "min"], [1, "s"]]
+    .find(([scale]) => age >= scale) ?? [1, "s"];
+  const count = Math.floor(age / scale);
+  return age < 5 ? "Now" : count + " " + unit + (count > 1 && scale >= 3600 ? "s" : "") + " ago";
+}
+
+function relativeTime(seconds) {
+  const time = node("time", relativeTimeText(seconds), "mono");
+  time.dateTime = time.title = new Date(seconds * 1000).toISOString();
+  time.setAttribute("aria-label", time.textContent + ". " + time.title);
+  return time;
 }
 
 function localMinute(value) {
@@ -1170,7 +1342,7 @@ function localMinute(value) {
 
 function capabilityName(name) {
   if (name == null) return "—";
-  const label = node("span", undefined, "capability-name mono");
+  const label = node("span", undefined, "capability-name tool-chip");
   name.split(/(?<=[._])/u).forEach((part, index) => {
     if (index) label.append(node("wbr"));
     label.append(document.createTextNode(part));
@@ -1234,19 +1406,22 @@ function showRecording({recording, draft}) {
     panel.hidden = true;
   };
   const data = node("details");
-  data.append(node("summary", "Show raw data"),
-    node("pre", JSON.stringify({recording, draft}, null, 2), "run-source"));
+  const steps = recording.steps.map(step => ({...step, outcome: labelFor(step.outcome),
+    calls: step.calls.map(call => ({...call, outcome: labelFor(call.outcome),
+      code: call.code && recordReason(call.code), class: call.class && labelFor(call.class)}))}));
+  data.append(node("summary", "Show recording details"),
+    node("pre", JSON.stringify({recording: {...recording, steps}, draft}, null, 2), "run-source"));
   const started = node("p", "Started ");
   started.append(localMinute(recording.started_at));
   const stopped = node("p", "Stopped ");
   stopped.append(localMinute(recording.closed_at));
   const script = node("pre", undefined, "run-source");
-  script.append(node("code", draft.source));
+  script.append(sourceCode(draft.source));
   panel.replaceChildren(node("h3", recording.name), node("p", recording.goal), started, stopped,
     node("p", recording.incomplete ? "Incomplete" : recording.closed_at == null ? "In progress" : "Complete"),
     node("h4", "Recorded steps"), table(["Step", "Run", "Calls", "Draft"],
       recording.steps.map((step, index) => {
-        const run = node("div", step.outcome);
+        const run = node("div", labelFor(step.outcome));
         run.append(node("div", step.run_id, "mono prose"));
         return [index + 1, run, recordedCalls(step.calls),
           draft.dropped_steps.includes(index + 1) ? "Dropped" : "Kept"];
@@ -1267,7 +1442,7 @@ function recordedCalls(calls) {
   if (!calls.length) return "No calls";
   const list = node("div");
   for (const call of calls) {
-    const result = call.code && call.code !== call.outcome ? call.outcome + " · " + call.code : call.outcome;
+    const result = labelFor(call.outcome);
     list.append(node("div", (call.capability ?? "Redacted") + " " + result +
       (call.redacted ? " (redacted)" : "")));
   }
@@ -1304,7 +1479,7 @@ function renderRecordingControls(sessions, recordings) {
   goal.setAttribute("aria-label", "Recording goal");
   const children = [button("Make a worklet", () => submit("record_selected", {
     refs: [...document.querySelectorAll("#run-feed .run-select:checked")]
-      .map(input => input.closest(".run-row").dataset.ref),
+      .map(input => input.closest(".run-entry").dataset.ref),
     epoch: monitorEpoch,
   }))];
   if (sessions.length) children.push(choose, name, goal,
@@ -1328,22 +1503,28 @@ function renderRecordingControls(sessions, recordings) {
 
 function runCard(row, preview) {
   const run = row.record;
+  const card = node("div", undefined, "run-entry");
   const article = node("details", undefined, "run-row");
-  article.dataset.ended = run.ended_at;
-  article.dataset.ref = row.ref;
+  card.dataset.rowKey = "run:" + row.ref;
+  card.dataset.ended = run.ended_at;
+  card.dataset.ref = row.ref;
   const summary = node("summary");
   const fields = node("span", undefined, "run-fields");
   const sequence = run.actions.map(action => action.capability?.split(".").at(-1) ?? "—");
-  const shortNames = sequence.join(" → ");
-  const calls = node("span", shortNames || "No calls", shortNames ? "run-sequence mono" : "run-sequence");
+  const shortNames = run.worklet ?? sequence.join(" → ");
+  const calls = node("span", shortNames || "No calls", shortNames ? "run-sequence tool-chip" : "run-sequence");
   calls.title = shortNames;
   const firstLine = node("code", undefined, "source-preview");
-  fields.append(node("time", timeLabel(run.ended_at)), outcome(run.outcome), calls,
+  firstLine.setAttribute("aria-hidden", "true");
+  const time = relativeTime(run.ended_at);
+  summary.setAttribute("aria-label", time.title + ", " + labelFor(run.outcome) + ", run " + run.run_id.slice(0, 8));
+  fields.append(time, outcome(run.outcome), calls,
     node("span", elapsed(run.ended_at - run.started_at), "mono"), node("span", run.run_id.slice(0, 8), "mono"), firstLine);
   const select = node("input", undefined, "run-select");
   select.type = "checkbox";
   select.setAttribute("aria-label", "Select run " + run.run_id.slice(0, 8));
-  summary.append(fields, select);
+  summary.append(fields);
+  card.append(select, article);
   article.addEventListener("click", event => {
     if (event.defaultPrevented || event.target.closest("a, button, input, label, select, textarea") ||
         (event.target.closest("summary") && !summary.contains(event.target))) return;
@@ -1370,36 +1551,34 @@ function runCard(row, preview) {
   const deniedIndex = run.actions.findIndex(action => action.outcome === "DENIED");
   const denied = run.actions[deniedIndex];
   const deadline = (run.limit_hits ?? [run.limit_hit]).some(hit => hit?.name === "run_deadline");
-  const reason = run.reason ?? (run.outcome === "TIMED_OUT" && deadline ? "Run deadline exceeded" :
-    denied ? "Call " + (denied.call_id ?? deniedIndex + 1) + " denied" + (denied.reason === "WRITE_POLICY" ? " by write policy" : "") : null);
-  const id = node("p", undefined, "run-id");
+  const reason = run.reason ? recordReason(run.reason) : (run.outcome === "TIMED_OUT" && deadline ? "The run reached its time limit" :
+    denied ? "Call " + (denied.call_id ?? deniedIndex + 1) + " blocked" + (denied.reason === "WRITE_POLICY" ? " by write policy" : "") : null);
+  const id = node("div", undefined, "run-id");
   const session = run.context_id && /^[a-f0-9]{32}$/.test(run.context_id)
     ? node("p", "Session " + run.context_id.slice(0, 8), "mono muted") : null;
-  id.append(document.createTextNode("Run " + run.run_id + " · Ledger "), sourceLink(row.ref));
+  if (/^[a-f0-9]{64}$/i.test(run.run_id)) {
+    id.append(revisionDisplay(run.run_id, row.ref, "Run ID ", "run ID"), sourceLink(row.ref));
+  } else {
+    id.append(document.createTextNode("Run " + run.run_id + " · "), sourceLink(row.ref));
+  }
   article.append(summary, id);
+  if (run.worklet) article.append(node("p", "Worklet " + run.worklet));
   if (reason) article.append(node("p", reason, "run-reason"));
   if (run.notice) article.append(node("p", run.notice, "run-reason"));
   article.append(source, save);
-  article.append(table(["Call", "Capability", "Outcome", "Duration", "Result size"],
+  article.append(table(["Call", "Tool", "Outcome", "Duration", "Result size"],
     run.actions.map((action, index) => {
-      const status = outcome(action.outcome);
+      const status = node("div");
+      status.append(callChip(action, action.reason === "WRITE_POLICY"));
       const code = action.code ??
         (run.actions.length === 1 && action.outcome === "FAILED" && run.reason === "TOOL_ERROR" ? run.reason : null);
-      if (code && code !== action.outcome) status.append(node("div", code, "mono"));
-      const messages = {
-        DENIED: "Capability call denied.",
-        DISPATCH_UNAVAILABLE: "Capability dispatch unavailable.",
-        INVALID_ARGUMENTS: "Invalid capability arguments.",
-        WORKLET_UNDECLARED: "Capability is missing from the worklet declaration.",
-        TOOL_ERROR: "Capability tool reported an error.",
-        OUTCOME_UNKNOWN: "Capability outcome unknown.",
-        INVALID_RESULT: "Invalid capability response.",
-        CALL_TIMEOUT: "Capability call timed out.",
-        RESULT_TOO_LARGE: "Capability response too large.",
-      };
-      if (Object.hasOwn(messages, code)) status.append(node("div", messages[code], "prose"));
-      if (action.reason && action.reason !== code) status.append(node("div", action.reason, "prose"));
-      if (action.outcome === "UNKNOWN") status.append(node("div", "Check the downstream system.", "prose"));
+      if (code && code !== action.outcome && labelFor(code) !== labelFor(action.outcome)) {
+        status.append(node("div", recordReason(code), "prose"));
+      }
+      if (action.reason && action.reason !== code && action.reason !== "WRITE_POLICY") {
+        status.append(node("div", recordReason(action.reason), "prose"));
+      }
+      if (action.outcome === "UNKNOWN") status.append(node("div", "Check the system the tool called.", "prose"));
       return [action.call_id ?? index + 1, capabilityName(action.capability), status,
         elapsed(action.duration_seconds), action.result_size_bytes == null ? "—" : action.result_size_bytes + " B"];
     }), "No recorded calls."));
@@ -1420,14 +1599,15 @@ function runCard(row, preview) {
     try {
       const data = await request(url);
       if (version !== requestVersion || !article.open) return;
-      source.textContent = data.source?.text ?? unavailable;
+      if (data.source) source.replaceChildren(sourceCode(data.source.text));
+      else source.textContent = unavailable;
       if (data.source) {
         sourceExpiry = setTimeout(() => {
           source.textContent = unavailable;
           save.replaceChildren();
         }, data.source.remaining_seconds * 1000);
         if (data.can_save) {
-          const open = button("Save as " + workletLabel, () => {
+          const open = rowButton("Save as " + workletLabel, "from run " + run.run_id.slice(0, 8), row.ref + ":save-worklet", () => {
             const form = saveSourceForm(data.source.text, reference, () => {
               if (form.parentNode === save) save.replaceChildren(open);
             });
@@ -1457,7 +1637,7 @@ function runCard(row, preview) {
   });
   if (session) article.append(session);
   article.append(capture);
-  return article;
+  return card;
 }
 
 function renderMonitoring(data, requestedPaused, force) {
@@ -1484,7 +1664,7 @@ function renderMonitoring(data, requestedPaused, force) {
       for (const card of [...feed.children]) {
         const ended = Number(card.dataset.ended);
         const inPeriod = ended > data.feed_since || (ended === data.feed_since && activeRunFilters.period === "today");
-        if (inPeriod || card.open || card.contains(document.activeElement)) continue;
+        if (inPeriod || card.querySelector("details[open]") || card.contains(document.activeElement)) continue;
         feedSourceUpdates.get(card.dataset.ref)?.dispose();
         feedSourceUpdates.delete(card.dataset.ref);
         card.remove();
@@ -1502,6 +1682,12 @@ function renderMonitoring(data, requestedPaused, force) {
       feed.append(node("p", empty, "prose muted empty-feed"));
     }
     feedCursor = data.cursor;
+    for (const time of feed.querySelectorAll(".run-fields time")) {
+      const text = relativeTimeText(Date.parse(time.dateTime) / 1000);
+      if (time.textContent === text) continue;
+      time.textContent = text;
+      time.setAttribute("aria-label", text + ". " + time.title);
+    }
   }
   if (!reset && !force && (document.activeElement.closest("#monitor table, #health") ||
       document.querySelector("#health details[open], #capability-stats details[open], #server-history details[open]"))) return;
@@ -1511,7 +1697,8 @@ function renderMonitoring(data, requestedPaused, force) {
   attention.append(node("strong", "Needs attention"));
   if (!strip.attention.length && !data.health_record_error) attention.append(node("span", "None"));
   for (const item of strip.attention) {
-    attention.append(sources(item.refs, item.label));
+    attention.append(sources(item.refs, item.label.replace(/^(FAILED|DENIED) actions?/,
+      (_, value) => labelFor(value) + " calls")));
   }
   if (data.health_record_error) attention.append(node("span", "Some health records could not be written.", "warn"));
   replaceView(status,
@@ -1528,7 +1715,7 @@ function renderMonitoring(data, requestedPaused, force) {
     (capture.payload_servers ? "Arguments and results on for " + capture.payload_servers + " servers." : "");
   const rate = value => (value * 100).toFixed(1) + "%";
   replaceView(document.getElementById("capability-stats"), table(
-    ["Capability", "Calls", ...Object.keys(marks), "p50", "p95", "Sources"],
+    ["Tool", "Calls", ...Object.keys(marks).map(labelFor), "Typical", "Slowest", "Run record"],
     data.capabilities.map(stats => [capabilityName(stats.capability), stats.calls, ...Object.keys(marks)
       .map(key => node("span", rate(stats.rates[key]), "mono")),
       node("span", elapsed(stats.p50), "mono"), node("span", elapsed(stats.p95), "mono"), sources(stats.refs)]),
@@ -1543,7 +1730,7 @@ function renderMonitoring(data, requestedPaused, force) {
         if (!history.open || history.childElementCount > 1) return;
         history.append(table(["Time", "Status", "Host", "Reason", "Source"],
           [...server.history].reverse().map(row => [timeLabel(row.record.at),
-            row.record.status, node("span", row.record.host, "mono"), row.record.reason ?? "—", sourceLink(row.ref)]), ""));
+            labelFor(row.record.status), node("span", row.record.host, "mono"), row.record.reason ?? "—", sourceLink(row.ref)]), ""));
       });
       const reconnects = node("div");
       reconnects.append(node("span", server.reconnects.length, "mono"));
@@ -1555,14 +1742,16 @@ function renderMonitoring(data, requestedPaused, force) {
     }), "No recorded server history."
   ));
   const limits = data.limits.map(limit => [
-    "Limit hit", node("code", limit.name, "mono"), limit.namespace ?? "Global", limit.value ?? "—", sourceLink(limit.ref),
+    "Limit hit", limitNames[limit.name] ?? "Limit", limit.namespace ?? "All servers",
+    limit.value == null ? "—" : (limit.name === "max_output_bytes" ? limit.value / 1024 + " KB" :
+      ["run_deadline", "call_timeout"].includes(limit.name) ? limit.value + " s" : limit.value + " calls"), sourceLink(limit.ref),
   ]);
   const denials = data.denials.map(denial => [
-    "Write denied", capabilityName(denial.capability), node("span", "Call " + denial.call, "mono"), "—", sourceLink(denial.ref),
+    "Write blocked", capabilityName(denial.capability), node("span", "Call " + denial.call, "mono"), "—", sourceLink(denial.ref),
   ]);
   replaceView(document.getElementById("policy-history"), table(
-    ["Event", "Limit or capability", "Scope", "Limit value", "Source"],
-    [...limits, ...denials], "No recorded limit hits or write denials in this window."
+    ["Event", "Limit or tool", "Scope", "Limit value", "Source"],
+    [...limits, ...denials], "No runs hit a limit or had a write blocked in this period."
   ));
 }
 
@@ -1691,26 +1880,16 @@ function renderStatus(data, lost = false) {
   const writable = connected.filter(server => server.writable?.length).length;
   const facts = [
     [connected.length, " servers connected"], [writable, " of " + connected.length + " can write"],
-    [data.attention.length, " waiting for you"],
+    ...(data.attention.length && color !== "warn"
+      ? [[data.attention.length, data.attention.length === 1 ? " needs you" : " need you"]] : []),
   ].map(([count, label]) => {
     const fact = node("span", undefined, "muted");
     fact.append(node("strong", count, "mono"), node("span", label));
     return fact;
   });
   const last = data.last_runs[0]?.ended_at;
-  const lastRun = node("span", last == null ? "No runs yet" : "Last run ", "muted");
-  if (last != null) {
-    const date = new Date(last * 1000);
-    const units = [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]];
-    const age = Math.max(0, Math.floor(Date.now() / 1000 - last));
-    const [scale, unit] = units.find(([scale]) => age >= scale) ?? units.at(-1);
-    const relative = new Intl.RelativeTimeFormat(undefined, {numeric: "auto", style: "short"});
-    const time = node("time", relative.format(-Math.floor(age / scale), unit), "mono");
-    time.dateTime = date.toISOString();
-    time.title = date.toISOString();
-    time.setAttribute("aria-label", time.textContent + ". " + time.title);
-    lastRun.append(time);
-  }
+  const lastRun = node("span", last == null ? "No runs yet" : "Last run ", "muted last-run");
+  if (last != null) lastRun.append(relativeTime(last));
   replaceView(document.getElementById("status-facts"), ...facts, lastRun);
 }
 
@@ -1742,6 +1921,7 @@ function attentionAction(item, values) {
 
 function renderOverview(data) {
   const list = node("ul", undefined, "needs-list");
+  document.getElementById("overview-intro").hidden = Boolean(data.last_runs.length);
   for (const item of data.attention) {
     const action = attentionAction(item, data.headlines);
     if (!action) continue;
@@ -1776,7 +1956,7 @@ function renderOverview(data) {
       server.health === "connected" ? server.tools + (server.tools === 1 ? " tool agents can see" : " tools agents can see") : "");
     const link = node("a", "View server");
     link.href = serverUrl(server);
-    link.setAttribute("aria-label", "View server " + server.name);
+    link.setAttribute("aria-label", "View server " + server.name + (server.source ? " from " + server.source : ""));
     main.append(link);
     let changeWrites;
     if (!server.source) {
@@ -1784,7 +1964,7 @@ function renderOverview(data) {
       changeWrites.href = "/servers#" + encodeURIComponent("writes-for-" + server.name);
       changeWrites.setAttribute("aria-label", "Change writes for " + server.name);
     }
-    card.append(writeState(server.writable ?? [], server.write_tools, changeWrites));
+    card.append(writeState(server.writable ?? [], server.write_tools, changeWrites, server));
     (server.source ? apps : cards).push(card);
   }
   if (apps.length) cards.push(appGroup(apps));
@@ -1797,14 +1977,11 @@ function renderActivity(data) {
   if (activityPaused) return;
   const rows = data.activity.map(call => {
     const row = node("div", undefined, "activity-row");
-    const time = node("time", new Date(call.time * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), "mono muted");
-    time.dateTime = new Date(call.time * 1000).toISOString();
-    const result = call.write_blocked ? ["write · blocked", "denied"] :
-      call.outcome === "SUCCEEDED" ? [call.classification ? call.classification + " · ok" : "Succeeded",
-        call.classification === "write" ? "warn" : "ok"] :
-      call.outcome === "UNKNOWN" ? ["Outcome unknown", "warn"] :
-      call.outcome === "DENIED" ? ["Blocked", "denied"] : ["Failed", "error"];
-    row.append(time, node("span", call.tool, "mono"), node("span", result[0], result[1]));
+    const date = new Date(call.time * 1000);
+    const time = node("time", date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hourCycle: "h23"}), "mono muted");
+    time.dateTime = time.title = date.toISOString();
+    time.setAttribute("aria-label", time.title);
+    row.append(time, capabilityName(call.tool), callChip(call, call.write_blocked));
     return row;
   });
   replaceView(document.getElementById("overview-runs"), ...(rows.length ? rows :
@@ -1849,18 +2026,46 @@ async function renderWorklets() {
   }
 }
 
+function revisionDisplay(revision, name, prefix, kind = "revision") {
+  const line = node("p", prefix);
+  line.append(node("code", revision.slice(0, 8)), rowButton("Copy", kind + " for " + name,
+    prefix + name, async () => {
+      try {
+        await navigator.clipboard.writeText(revision);
+        message("Copied the " + kind + " for " + name + ".");
+      } catch {
+        message("Could not copy the " + kind + ".");
+      }
+    }));
+  return line;
+}
+
+function sourceCode(text) {
+  const code = node("code");
+  const syntax = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\`(?:\\[\s\S]|[^\`\\])*\`|\b(?:await|async|const|else|for|function|if|let|of|return|throw|try|catch|true|false|null|undefined)\b/g;
+  let end = 0;
+  for (const match of text.matchAll(syntax)) {
+    const word = match[0];
+    code.append(document.createTextNode(text.slice(end, match.index)),
+      node("span", word, word.startsWith("/") ? "source-comment" :
+        ["'", '"', "\`"].includes(word[0]) ? "source-string" : "source-keyword"));
+    end = match.index + word.length;
+  }
+  code.append(document.createTextNode(text.slice(end)));
+  return code;
+}
+
 function renderWorkletRows(panel, worklets) {
   panel.replaceChildren();
-  const labels = {runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
-    rejected: "Rejected", retired: "Retired"};
+  const statuses = ["runnable", "pending", "unapproved", "stale", "rejected", "retired"];
   const waiting = new Set(["pending", "unapproved", "stale"]);
-  const counts = Object.fromEntries(Object.keys(labels).map(status => [status, 0]));
+  const counts = Object.fromEntries(statuses.map(status => [status, 0]));
   for (const worklet of worklets) counts[worklet.state]++;
   const needsReview = worklets.filter(worklet => waiting.has(worklet.state)).length;
   const strip = document.getElementById("health");
   strip.setAttribute("aria-label", titles.worklets + " summary");
-  strip.replaceChildren(...Object.entries(labels).map(([status, title]) =>
-    node("span", title + " " + counts[status])));
+  strip.replaceChildren(...statuses.filter(status => counts[status]).map(status =>
+    node("span", labelFor(status) + " " + counts[status])));
   if (needsReview) strip.append(node("strong", "Needs review " + needsReview, "warn"));
   const queue = node("section");
   queue.append(node("h2", "Review queue"));
@@ -1871,18 +2076,25 @@ function renderWorkletRows(panel, worklets) {
   panel.append(queue, library);
   let linkedReview;
   for (const worklet of worklets) {
-    const detail = node("details", undefined, "worklet-row");
-    detail.id = "worklet-" + worklet.name;
+    const row = node("article", undefined, "worklet-row");
+    const detail = node("details");
+    row.id = "worklet-" + worklet.name;
+    row.append(detail);
     const inQueue = waiting.has(worklet.state);
-    if ("#" + encodeURIComponent(detail.id) === window.location.hash) {
+    if ("#" + encodeURIComponent(row.id) === window.location.hash) {
       detail.open = true;
-      linkedReview = detail;
+      linkedReview = row;
     }
     const summary = node("summary");
     const fields = node("span", undefined, "worklet-fields");
     fields.append(node("strong", worklet.name),
-      node("span", labels[worklet.state], worklet.state === "runnable" ? "ok" : "warn"));
-    if (worklet.reason) fields.append(node("span", worklet.reason, "prose muted wide"));
+      node("span", labelFor(worklet.state), worklet.state === "runnable" ? "ok" : "warn"));
+    if (worklet.reason || worklet.state === "stale") {
+      const next = worklet.state === "stale" ? " Review the changes before approving it again." : "";
+      const reason = worklet.reason?.replace(/Capability (\S+) classification changed from (read|write) to (read|write)\./g,
+        (_, tool, _from, to) => "Tool " + tool + (to === "write" ? " can now change things." : " is now read-only.")).replace(/Capability (\S+)/g, "Tool $1");
+      fields.append(node("span", (reason || "This worklet changed since approval.") + next, "prose muted wide"));
+    }
     if (worklet.description) fields.append(node("span", worklet.description, "prose wide"));
     if (inQueue && worklet.revision) {
       const proposal = worklet.proposal;
@@ -1892,11 +2104,12 @@ function renderWorkletRows(panel, worklets) {
       if (proposal) proposed.append(localMinute(proposal.proposed_at));
       fields.append(proposed);
       const capabilities = Object.entries(worklet.capabilities).map(([id, record]) => {
-        const classification = worklet.current_capabilities[id]?.class ?? (record.class + ", unavailable");
+        const current = worklet.current_capabilities[id]?.class;
+        const classification = current ? labelFor(current) : labelFor(record.class) + ", unavailable";
         return id + " (" + classification + ")";
       });
-      fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No capability calls.", "wide mono"));
-      const origin = node("span", sourceRun ? "Source run " + sourceRun.outcome + " · " : proposal?.recording ?
+      fields.append(node("span", capabilities.length ? capabilities.join(" · ") : "No tool calls.", "wide mono"));
+      const origin = node("span", sourceRun ? "Source run " + labelFor(sourceRun.outcome) + " · " : proposal?.recording ?
         "Recording " + proposal.recording : "No source run recorded.", "wide muted");
       if (sourceRun) origin.append(localMinute(sourceRun.ended_at),
         " · " + elapsed(Math.max(0, sourceRun.ended_at - sourceRun.started_at)));
@@ -1904,7 +2117,7 @@ function renderWorkletRows(panel, worklets) {
     }
     if (!inQueue) {
       const {runs, success_rate, last_run, average_duration} = worklet.stats;
-      const lastRun = node("span", "Last run ");
+      const lastRun = node("span", "Last run ", "last-run");
       lastRun.append(localMinute(last_run));
       fields.append(node("span", runs + (runs === 1 ? " run" : " runs") + " · " +
         (success_rate == null ? "Success rate —" : (success_rate * 100).toFixed(1) + "% succeeded")),
@@ -1913,19 +2126,22 @@ function renderWorkletRows(panel, worklets) {
     summary.append(fields);
     detail.append(summary);
     if (worklet.revision) {
+      detail.append(revisionDisplay(worklet.revision, worklet.name, "Revision "));
       const review = Array.isArray(worklet.reviews) ? worklet.reviews.at(-1) : null;
       if (review?.action) {
         const {action, operator, revision, at} = review;
-        const reviewed = node("p", "Last review action " + action + " by " + operator + " on ");
+        const reviewed = node("p", labelFor(action) + " by " + operator + " on ");
         reviewed.append(localMinute(at));
         detail.append(reviewed,
-          node("p", "Reviewed revision " + revision, "mono prose"));
+          ...(typeof revision === "string" ? [revisionDisplay(revision, worklet.name, "Reviewed revision ", "reviewed revision")] : []));
       } else if (worklet.approval) {
         const approved = node("p", "Approval recorded by " + worklet.approval.approved_by + " on ");
         approved.append(localMinute(worklet.approval.approved_at));
         detail.append(approved);
       }
-      detail.append(node("h3", "Source"), node("pre", worklet.source, "run-source"));
+      const sourcePanel = node("pre", undefined, "run-source");
+      sourcePanel.append(sourceCode(worklet.source ?? ""));
+      detail.append(node("h3", "Source"), sourcePanel);
       if (worklet.proposal?.proposer_note) {
         detail.append(node("h3", "Proposer's note"), node("p", worklet.proposal.proposer_note, "prose"));
       }
@@ -1937,7 +2153,7 @@ function renderWorkletRows(panel, worklets) {
         detail.append(node("h3", "Recorded steps"), table(
           ["Step", "Run", "Calls", "Proposed source"],
           worklet.recording_steps.map(step => [
-            String(step.number), step.outcome,
+            String(step.number), labelFor(step.outcome),
             recordedCalls(step.calls),
             step.dropped ? "Dropped" : "Referenced",
           ]), "No recorded steps."));
@@ -1946,18 +2162,30 @@ function renderWorkletRows(panel, worklets) {
         detail.append(node("p", worklet.recording_message));
       }
       detail.append(node("h3", "Input schema"), node("pre", JSON.stringify(worklet.input_schema, null, 2), "run-source"));
-      detail.append(node("h3", "Capabilities"), table(["Capability", "Recorded class", "Current class"],
+      detail.append(node("h3", "Tools"), table(["Tool", "Type when recorded", "Current type"],
         Object.entries(worklet.capabilities).map(([id, record]) =>
-          [capabilityName(id), record.class, worklet.current_capabilities[id]?.class || "Unavailable"]), "No capability calls."));
-      if (worklet.diff) detail.append(node("h3", "Changes since approval"), node("pre", worklet.diff, "run-source"));
+          [capabilityName(id), labelFor(record.class), worklet.current_capabilities[id] ? labelFor(worklet.current_capabilities[id].class) : "Unavailable"]), "No tool calls."));
+      if (worklet.diff) detail.append(node("h3", "Changes since approval"),
+        node("pre", worklet.diff.replace(/("schema_digest":\s*")([a-f0-9]{8})[a-f0-9]{56}"/g, '$1$2…"'), "run-source"));
       if (inQueue) detail.append(node("p",
-        "Approving lets any agent run this worklet by name under the same sandbox, budgets, and write policy.",
+        "After approval, agents can run this worklet by name. The same sandbox, limits and write settings apply.",
         "prose"));
       const actions = node("div", undefined, "actions");
       const operator = node("input");
       operator.required = true;
       operator.maxLength = 200;
-      const label = node("label", "Operator label");
+      const label = node("label", "Your name for the record");
+      operator.setAttribute("aria-label", "Your name for the record for " + worklet.name);
+      operator.dataset.key = "worklet:" + worklet.name + ":operator";
+      try { operator.value = localStorage.getItem("wyrit-operator") ?? ""; } catch {}
+      operator.defaultValue = operator.value;
+      operator.addEventListener("input", () => {
+        try { localStorage.setItem("wyrit-operator", operator.value); } catch {}
+        for (const other of panel.querySelectorAll("input[data-operator]")) {
+          if (other !== operator) other.value = operator.value;
+        }
+      });
+      operator.dataset.operator = "";
       label.append(operator);
       const update = async action => {
         if (busy || !operator.reportValidity()) return;
@@ -1976,41 +2204,75 @@ function renderWorkletRows(panel, worklets) {
       };
       actions.append(label);
       if (inQueue) {
-        const approve = button("Approve", () => update("approve_worklet"), "primary");
+        const approve = rowButton("Approve", worklet.name, row.id + ":approve", () => update("approve_worklet"), "primary");
+        approve.setAttribute("data-worklet-action", "approve");
         approve.disabled = Object.values(worklet.current_capabilities).includes(null);
-        actions.append(approve, button("Reject", () => update("reject_worklet")));
+        actions.append(approve, rowButton("Reject", worklet.name, row.id + ":reject", () => update("reject_worklet")));
+        if (approve.disabled) {
+          const reason = node("span", "A tool this worklet needs is not available.");
+          reason.id = row.id + "-approve-reason";
+          approve.setAttribute("aria-describedby", reason.id);
+          actions.append(reason);
+        }
       } else if (worklet.state === "runnable") {
-        actions.append(button("Retire", () => update("retire_worklet")));
+        actions.append(rowButton("Retire", worklet.name, row.id + ":retire", () => update("retire_worklet")));
       } else {
-        actions.append(button("Restore to review", () => update("restore_worklet")));
+        actions.append(rowButton("Restore to review", worklet.name, row.id + ":restore", () => update("restore_worklet")));
       }
-      detail.append(actions);
+      (inQueue ? row : detail).append(actions);
     }
-    (inQueue ? queue : library).append(detail);
+    (inQueue ? queue : library).append(row);
   }
   return linkedReview;
 }
 
-function setupTheme(select) {
+function setupTheme(group) {
+  const choices = ["system", "light", "dark"];
+  let initial = "system";
   try {
     const saved = localStorage.getItem("wyrit-theme");
-    if (["system", "dark", "light"].includes(saved)) select.value = saved;
+    if (choices.includes(saved)) initial = saved;
   } catch {
-    select.value = "system";
+    // The theme still works without storage.
   }
-  document.documentElement.dataset.theme = select.value;
-  select.addEventListener("change", () => {
-    document.documentElement.dataset.theme = select.value;
-    try {
-      localStorage.setItem("wyrit-theme", select.value);
-    } catch {
-      // The selection still applies to this page.
-    }
+  const controls = choices.map((choice, index) => {
+    const control = button("", () => select(choice));
+    control.setAttribute("role", "radio");
+    control.title = "Use " + choice + " theme";
+    control.setAttribute("aria-label", control.title);
+    control.append(icon(choice));
+    control.addEventListener("keydown", event => {
+      const offset = {ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1}[event.key];
+      if (!offset) return;
+      event.preventDefault();
+      const next = (index + offset + choices.length) % choices.length;
+      select(choices[next]);
+      controls[next].focus();
+    });
+    return control;
   });
+  function select(choice) {
+    document.documentElement.dataset.theme = choice;
+    controls.forEach((control, index) => {
+      const checked = choices[index] === choice;
+      control.setAttribute("aria-checked", String(checked));
+      control.tabIndex = checked ? 0 : -1;
+    });
+    try {
+      localStorage.setItem("wyrit-theme", choice);
+    } catch {
+      // The theme still works without storage.
+    }
+  }
+  group.append(...controls);
+  select(initial);
 }
 
 document.querySelector('[data-target="worklets"]').textContent = titles.worklets;
-document.getElementById("title").textContent = titles[page];
+const titleElement = document.getElementById("title");
+titleElement.textContent = titles[page];
+const titleIcon = {credentials: "key", capabilities: "shield", policy: "shield", monitor: "ledger"}[page];
+if (titleIcon) titleElement.prepend(icon(titleIcon));
 document.title = titles[page] + " · Wyrit";
 document.getElementById(page).hidden = false;
 const configPage = ["servers", "capabilities", "policy"].includes(page);
@@ -2023,6 +2285,7 @@ document.getElementById("reload").hidden = !configPage;
 document.querySelector('[data-target="' + (page === "policy" ? "capabilities" : page) + '"]')
   .setAttribute("aria-current", "page");
 setupTheme(theme);
+if (page === "monitor") renderOutcomeFilter();
 document.getElementById("reload").addEventListener("click", () => change({action: "reload"}));
 document.getElementById("refresh-mcpxy").addEventListener("click", () => {
   if (!busy) renderMCPxy().catch(error => message(error.message));

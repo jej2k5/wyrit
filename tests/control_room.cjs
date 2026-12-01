@@ -17,6 +17,8 @@ class Element {
     this.children.push(...children);
   }
   replaceChildren(...children) { this.children = []; this.append(...children); }
+  get lastElementChild() { return this.children.at(-1); }
+  prepend(...children) { this.children.unshift(...children); }
   get firstElementChild() { return this.children[0]; }
   showModal() { this.open = true; }
   close() { this.open = false; this.onclose?.(); }
@@ -32,6 +34,7 @@ const panels = new Map();
 const document = {
   documentElement: {dataset: {}},
   createElement: tag => new Element(tag),
+  createElementNS: (_, tag) => new Element(tag),
   getElementById(id) {
     if (!panels.has(id)) panels.set(id, new Element("div"));
     return panels.get(id);
@@ -49,15 +52,27 @@ const context = vm.createContext({document, window, localStorage, URLSearchParam
 vm.runInContext(
   slice("function node(", "function message(") +
   'let state = {servers: [], app_servers: []};' +
-  slice("const healthStates =", "async function changeCredential(") +
+  slice("const labels =", "async function changeCredential(") +
   slice("function runsUrl(", "let overviewSnapshot") +
   slice("function setupTheme(", "document.querySelector('[data-target=\"worklets\"]')"), context);
 
-const theme = new Element("select");
+for (const [value, text] of Object.entries({
+  SUCCESS: "Succeeded", SUCCEEDED: "Succeeded", FAILED: "Failed", DENIED: "Blocked",
+  UNKNOWN: "Outcome unknown", TIMED_OUT: "Timed out", CANCELLED: "Cancelled",
+  runnable: "Approved", pending: "Pending", unapproved: "Unapproved", stale: "Stale",
+  rejected: "Rejected", retired: "Retired", connected: "Connected", connecting: "Connecting",
+  down: "Down", disabled: "Disabled", not_used: "Not used yet", not_running: "Not running",
+  http: "Web address", stdio: "Local program",
+})) assert.equal(context.labelFor(value), text);
+const theme = new Element("div");
 context.setupTheme(theme);
 assert.equal(document.documentElement.dataset.theme, "system");
-theme.value = "dark";
-theme.dispatchEvent({type: "change"});
+assert.deepEqual(theme.children.map(item => item["aria-label"]),
+  ["Use system theme", "Use light theme", "Use dark theme"]);
+assert(theme.children.every(item => item.tagName === "BUTTON"));
+theme.children[0].dispatchEvent({type: "keydown", key: "ArrowLeft", preventDefault() {}});
+assert.equal(document.activeElement, theme.children[2]);
+assert.deepEqual(theme.children.map(item => item["aria-checked"]), ["false", "false", "true"]);
 assert.equal(document.documentElement.dataset.theme, "dark");
 
 const data = {headlines: {runs: 0, writes_denied: 0}, attention: [], servers: [], last_runs: [], activity: []};
@@ -66,6 +81,8 @@ assert.equal(pill(undefined), "Checking… muted");
 assert.equal(pill(data), "All clear ok");
 data.attention.push({kind: "worklet", name: "review-me"});
 assert.equal(pill(data), "1 thing needs you warn");
+context.renderStatus(data);
+assert.equal(document.getElementById("status-facts").children.length, 3);
 data.attention.push({kind: "credential", name: "service", store: null, state: "Never tested"});
 assert.equal(pill(data), "2 things need you warn");
 data.servers.push({name: "peer", health: "down", tools: 0});
@@ -77,12 +94,12 @@ assert.equal(pill(data, true), "Lost contact with Wyrit error");
 data.servers.push(
   {name: "write", health: "connected", tools: 1, writable: ["edit"], write_tools: 1},
   {name: "read", health: "connected", tools: 2, writable: []},
-  {name: "disabled", health: "disabled", tools: 1, writable: ["edit"]},
+  {name: "disabled", health: "disabled", tools: 0, deny_writes: false},
 );
 context.renderStatus(data);
 assert.deepEqual(panels.get("status-facts").children.slice(0, 3)
   .map(fact => fact.children.map(child => child.textContent).join("")),
-["2 servers connected", "1 of 2 can write", "2 waiting for you"]);
+["2 servers connected", "1 of 2 can write", "2 need you"]);
 assert.equal(panels.get("status-facts").children.at(-1).textContent, "No runs yet");
 context.renderOverview(data);
 const entries = panels.get("needs-you").children[0].children;
@@ -92,6 +109,8 @@ assert.match(entries[1].children[1].href, /^\/credentials#credential-/);
 assert.equal(entries[1].children[0].textContent, "The service credential has never been tested.");
 const serverCards = panels.get("overview-servers").children;
 assert.equal(serverCards[1].children[1].children[1].children[0].textContent, "Writes allowed");
+assert.equal(serverCards[3].children[1].children[1].textContent, "Writes allowed (from settings) · not connected");
+assert.equal(serverCards[3].children[1].className, "write-state muted");
 assert.equal(serverCards.at(-1).children[0].textContent, "From your apps · 1 server");
 context.renderActivity(data);
 for (const [id, value] of [
@@ -219,15 +238,19 @@ async function deliberateWrites() {
   await click(writeDialog, "Save write settings");
   assert.equal(writeDialog.open, false);
   assert.deepEqual(writes[2].changes, [{tool: "update", deny_writes: true}]);
-  now += 10000;
-  timer();
-  assert.equal(control(status, "Undo"), undefined);
+  await click(status, "Undo");
   assert.equal(writes.length, 3);
+  await click(writeDialog, "Cancel");
+  assert.equal(writes.length, 3);
+  await click(status, "Undo");
+  await click(writeDialog, "Allow writes on 1 tool");
+  assert.deepEqual(writes[3].changes, [{tool: "update", deny_writes: false}]);
+  assert.equal(control(status, "Undo"), undefined);
 
   context.openWriteDialog(server, "saved-3", refreshed);
   choose("Writes for update", "allow");
   await click(writeDialog, "Cancel");
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
   assert.equal(document.activeElement, refreshed);
 
   context.openWriteDialog(server, "saved-3", refreshed);
@@ -236,8 +259,22 @@ async function deliberateWrites() {
   writeDialog.oncancel({preventDefault() { prevented = true; }});
   assert.equal(prevented, false);
   writeDialog.close();
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
   assert.equal(document.activeElement, refreshed);
+
+  context.openWriteDialog({...server, tools: []}, "saved-4", refreshed);
+  choose("Server default", "allow");
+  await click(writeDialog, "Save write settings");
+  assert.equal(writes.length, 4);
+  assert.equal(control(writeDialog, "Allow writes on every tool peer has, including tools it adds later").className, "warn-action");
+  await click(writeDialog, "Cancel");
+
+  const card = context.configuredServerCard({...server, health: "down", credentials: [],
+    settings: {...server.settings, deny_writes: false}});
+  const more = descendants(card).find(item => item.className === "server-more");
+  assert.deepEqual(more.children.map(item => item.tagName), ["SUMMARY", "BUTTON", "HR", "BUTTON"]);
+  assert.equal(more.children.at(-1).textContent, "Remove");
+  assert.equal(more.children.at(-1).className, "destructive");
 
   const removal = document.getElementById("remove-dialog");
   context.removeServer(server, refreshed);
@@ -253,11 +290,12 @@ async function deliberateWrites() {
     for (const row of rows) result.append(row.at(-1));
     return result;
   };
+  let writable = true;
   context.request = async (path, payload) => {
     assert.equal(path, "/api/credentials");
     assert.equal(payload, undefined);
     return {revision: "credential-revision",
-      stores: [{alias: "local", writable: true, available: true}],
+      stores: [{alias: "local", writable, available: true}],
       credentials: [{store: "local", name: "harbor-reference", updated: null,
         present: null, uses: [{server: "harbor-tickets", header: "Authorization"}]}]};
   };
@@ -273,6 +311,12 @@ async function deliberateWrites() {
   assert(descendants(removal).some(item => item.textContent?.includes("harbor-tickets uses this credential for its Authorization header.")));
   await click(removal, "Cancel");
   assert.equal(document.activeElement, removeCredential);
+  writable = false;
+  await context.renderCredentials();
+  assert.equal(control(document.getElementById("credential-stores"), "Add"), undefined);
+  assert.equal(control(list, "Rotate"), undefined);
+  assert.equal(control(list, "Remove"), undefined);
+  assert.equal(control(list, "Test")["aria-label"], "Test harbor-reference");
   assert(!/\bconfirm\s*\(/.test(code));
 }
 deliberateWrites().catch(error => { process.exitCode = 1; console.error(error); });

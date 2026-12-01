@@ -307,18 +307,22 @@ class DemoConsoleTests(unittest.TestCase):
                     page.locator(step["type"]["target"].removeprefix("css:")).fill(step["type"]["text"])
                 else:
                     expect(expected).to_have_count(0)
-                    page.get_by_text(step["click"], exact=True).filter(visible=True).first.click()
+                    target = step["click"]
+                    if target.startswith("css:"):
+                        page.locator(target[4:]).first.click()
+                    else:
+                        page.get_by_text(target, exact=True).filter(visible=True).first.click()
                 expect(expected).to_be_visible()
-                if step.get("click") == "fetch-archive":
+                if step.get("click") == "css:.run-row":
                     row = page.locator(".run-row[open]")
-                    expect(row.get_by_text("Capability tool reported an error.")).to_be_visible()
+                    expect(row.get_by_text("Tool reported an error")).to_be_visible()
                 if step.get("click") == "Open recording":
                     panel = page.locator("#recording-draft")
-                    expect(panel.get_by_role("row", name="FAILED", exact=False)).to_contain_text("DENIED")
+                    expect(panel.get_by_role("row", name="Failed", exact=False)).to_contain_text("Blocked")
                     expect(panel.get_by_role("row", name="queue", exact=False)).to_contain_text("Harbor support")
                     expect(panel.locator("pre code")).to_contain_text('tools.call("tickets.list-open", {"queue": "Harbor support"})')
                     self.check_times(panel, 2)
-                if step.get("type") or step.get("click") == "Approve":
+                if step.get("type") or "data-worklet-action" in step.get("click", ""):
                     self.check_times(page.locator("#worklet-harbor-ticket-triage"), 1)
 
     def check_times(self, scope, minimum):

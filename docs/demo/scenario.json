@@ -14,9 +14,9 @@
       "hold": 2
     },
     {
-      "name": "Inspect the failure code",
+      "name": "Read why the tool failed",
       "click": "css:.run-row",
-      "expect": "TOOL_ERROR",
+      "expect": "Tool reported an error",
       "hold": 2
     },
     {

@@ -23,7 +23,7 @@ def overview(monitor, host, config, *, now, app_servers=()):
         servers.append({
             "name": server.name, "transport": server.transport,
             "target": server.url if server.transport == "http" else server.command,
-            "health": status, "writable": writable, "write_tools": write_tools,
+            "health": status, "deny_writes": server.deny_writes, "writable": writable, "write_tools": write_tools,
             "tools": record.get("capabilities", 0) if server.enabled else 0,
         })
         if status == "down":

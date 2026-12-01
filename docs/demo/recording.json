@@ -14,8 +14,8 @@
       "hold": 2
     },
     {
-      "name": "Show the raw recording and draft",
-      "click": "Show raw data",
+      "name": "Show recording details and draft",
+      "click": "Show recording details",
       "expect": "dropped_steps",
       "hold": 3
     }

@@ -4,19 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="wyrit-token" content="@TOKEN@">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <title>Wyrit Console</title>
 <style nonce="@NONCE@">@STYLE@</style>
 </head>
 <body data-page="@PAGE@">
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="status-line">
-  <strong class="brand">Wyrit</strong>
+  <strong class="brand"><span class="brand-mark" aria-hidden="true">{w}</span>wyrit</strong>
   <div id="overall-state" class="state-pill muted" role="status">◐ Checking…</div>
   <div id="status-facts" class="status-facts"></div>
   <span class="live-marker muted">Live · updates every 5 s</span>
-  <label class="theme">Theme
-    <select id="theme"><option value="system">System</option><option value="dark">Dark</option><option value="light">Light</option></select>
-  </label>
+  <div class="theme" id="theme" role="radiogroup" aria-label="Theme"></div>
 </header>
 <nav aria-label="Console">
   <a href="/" data-target="overview">Overview</a>
@@ -29,7 +28,7 @@
 </nav>
 <main id="content" tabindex="-1">
   <div class="page-heading"><h1 id="title">Overview</h1><div class="actions">
-    <button id="reload" type="button" hidden>Reload file</button>
+    <button id="reload" type="button" hidden>Reload</button>
     <button class="primary" id="add" type="button" hidden>Add server</button>
   </div></div>
   <div id="health" class="health" hidden aria-label="Server health"></div>
@@ -40,6 +39,11 @@
   <div id="control-room" class="control-room" hidden>
     <div>
       <section id="overview" hidden>
+        <div id="overview-intro" class="overview-intro" hidden>
+          <h2>Find. Compose. Run. <em>Reuse.</em></h2>
+          <p>Wyrit lets agents run scripts that call your MCP tools in a sandbox.</p>
+          <code>$ wyrit setup</code>
+        </div>
         <h2>Needs you</h2>
         <div id="needs-you"></div>
         <dl id="headlines" class="headlines" aria-label="Console totals"></dl>
@@ -84,15 +88,17 @@
     </aside>
   </div>
   <section id="credentials" hidden>
-    <div class="toolbar"><h2>Stores</h2><button id="refresh-credentials" type="button">Refresh page</button></div>
+    <div class="toolbar"><h2>Stores</h2><button id="refresh-credentials" type="button">Reload</button></div>
     <div id="credential-stores"></div>
     <h2>Credentials</h2>
     <div id="credential-list"></div>
     <dialog id="credential-dialog" aria-labelledby="credential-dialog-title"></dialog>
   </section>
   <section id="mcpxy" hidden>
+    <p>MCPxy is a proxy for MCP tools, and pairing it with Wyrit is optional.</p>
     <form id="mcpxy-pair"></form>
-    <div class="toolbar"><h2>Discovered tools</h2><button id="refresh-mcpxy" type="button">Refresh discovery</button></div>
+    <div class="toolbar"><h2>Discovered tools</h2><button id="refresh-mcpxy" type="button" disabled aria-describedby="refresh-mcpxy-reason">Reload</button></div>
+    <p id="refresh-mcpxy-reason" class="muted">Save a pairing before reloading tools.</p>
     <div id="mcpxy-tools"></div>
     <form id="mcpxy-check" hidden></form>
     <h2>Latest live check</h2>
@@ -125,18 +131,10 @@
       <label>Outcome
         <select name="outcome">
           <option value="">All outcomes</option>
-          <option value="SUCCESS">Successful run</option>
-          <option value="FAILED">Failed run or call</option>
-          <option value="TIMED_OUT">Timed out</option>
-          <option value="CANCELLED">Cancelled</option>
-          <option value="SUCCEEDED">Successful call</option>
-          <option value="DENIED">Denied call</option>
-          <option value="WRITE_DENIED">Write denied by policy</option>
-          <option value="UNKNOWN">Unknown outcome</option>
         </select>
       </label>
       <label>Server name<input name="server" autocomplete="off"></label>
-      <label>Capability ID<input name="capability" autocomplete="off"></label>
+      <label>Tool ID<input name="capability" autocomplete="off"></label>
       <label>Worklet name<input name="worklet" autocomplete="off"></label>
       <label>Search run IDs<input name="q" type="search" autocomplete="off"></label>
       <label>Run period
@@ -157,9 +155,15 @@
       <a href="/runs">Clear filters</a>
     </form>
     <p id="monitor-message" role="status" hidden></p>
-    <div id="recording-controls" class="toolbar"></div>
-    <div id="recording-draft" hidden></div>
+    <div class="run-headings" aria-hidden="true">
+      <span>Time</span><span>Outcome</span><span>Worklet or tool</span><span>Duration</span><span>Run ID</span>
+    </div>
     <div id="run-feed"></div>
+    <section aria-labelledby="recording-title">
+      <h2 id="recording-title">Recording controls</h2>
+      <div id="recording-controls" class="actions"></div>
+      <div id="recording-draft" hidden></div>
+    </section>
     <h2>Activity and history</h2>
     <div class="toolbar">
       <label>Activity window
@@ -170,15 +174,21 @@
         </select>
       </label>
     </div>
-    <h2>Capability activity</h2>
-    <div id="capability-stats"></div>
-    <h2>Limits hit and writes denied</h2>
-    <div id="policy-history"></div>
-    <h2>Server history</h2>
-    <div id="server-history"></div>
-    <p id="capture-summary" class="prose"></p>
+    <details id="activity-history">
+      <summary>Tool activity</summary>
+      <div id="capability-stats"></div>
+    </details>
+    <details id="limit-history">
+      <summary>Limits hit and writes blocked</summary>
+      <div id="policy-history"></div>
+    </details>
+    <details id="connection-history">
+      <summary>Server history</summary>
+      <div id="server-history"></div>
+    </details>
     <details id="capture-controls">
       <summary>Capture settings</summary>
+      <p id="capture-summary" class="prose"></p>
       <div id="capture-settings"></div>
     </details>
   </section>
