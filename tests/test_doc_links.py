@@ -68,3 +68,40 @@ class DocumentationLinksTests(unittest.TestCase):
                     self.assertTrue(file.is_file(), f"Missing file {target}")
                     if url.fragment:
                         self.assertIn(unquote(url.fragment), headings(file.read_text()))
+
+    def test_how_to_guides(self):
+        directory = ROOT / "docs" / "how-to"
+        index = directory / "README.md"
+        entries = sorted(page.name for page in directory.iterdir() if page != index)
+        listed = sorted(re.findall(r"^\- \[[^\]\n]+\]\(([^)]+)\)$",
+                                   index.read_text(), re.MULTILINE))
+        self.assertTrue(entries)
+        self.assertEqual(listed, entries)
+
+        voice = (ROOT / "docs" / "VOICE.md").read_text().split("## Rules\n", 1)[1]
+        banned = re.search(r"^- Banned: (.+)$", voice, re.MULTILINE).group(1)
+        required = ["Before you start", "Steps", "Check it worked", "Related guides"]
+        needs_undo = {
+            "install-and-connect.md", "use-your-app-servers.md", "add-a-server.md",
+            "store-a-credential.md", "allow-writes.md", "record-and-approve-a-worklet.md",
+            "pair-mcpxy.md", "update-and-uninstall.md",
+        }
+        for page in [index, *(directory / name for name in entries)]:
+            with self.subTest(page=page.name):
+                self.assertTrue(page.is_file())
+                self.assertFalse(page.is_symlink())
+                contents = page.read_text()
+                self.assertNotIn("\u2014", contents)
+                for term in banned.split(", "):
+                    self.assertNotRegex(contents.lower(), rf"(?<!\w){re.escape(term.lower())}(?!\w)")
+                if page == index:
+                    continue
+                self.assertRegex(contents, r"\A# [^\n]+\n\n[^#\s][^\n]*\n\n## Before you start\n")
+                sections = re.findall(r"^## (.+)$", contents, re.MULTILINE)
+                expected = required[:]
+                if page.name in needs_undo or "Undo" in sections:
+                    expected.insert(-1, "Undo")
+                self.assertEqual(sections, expected)
+                for section in sections:
+                    self.assertRegex(contents, rf"(?m)^## {re.escape(section)}\n\n\S")
+                self.assertRegex(contents, r"(?m)^1\. \S")
