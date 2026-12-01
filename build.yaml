@@ -119,7 +119,8 @@
     "codex": 39,
     "linux-docker": 41,
     "py311": 42,
-    "app-tools": 46
+    "app-tools": 46,
+    "cleanup": 47
   },
   "checkpoints": {
     "before_phases": [
@@ -818,6 +819,20 @@
           "src/",
           "tests/",
           "docs/CONSOLE.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 47,
+      "name": "Cleanup before more people install it",
+      "prompt": "prompts/phases/phase-47-cleanup.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/REFERENCE.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"
