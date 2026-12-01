@@ -3,9 +3,10 @@
 ## 0.3.0 (unreleased)
 
 - The console has a shared status line, page tabs, a phone menu, and light and dark themes. Overview and Servers show recent calls in Live activity.
-- Servers show which tools can write. Turning writes on requires confirmation, and saved write changes offer Undo for 10 seconds. Remove actions are under More with a confirmation that lists what depends on the item.
+- Servers show which tools can write. Turning writes on requires confirmation, and saved write changes offer Undo for 10 seconds. Remove actions are under More and open a confirmation dialog. For a server, it lists the tools agents will lose.
 - Credentials, Tools and writes, Worklets, Runs, and MCPxy pairing use plain labels. Phone layouts stack tables and give controls larger touch targets.
 - The fictional demo tours show write confirmation and Undo, worklet review, and run and recording details.
+- `wyrit demo` no longer reads your own app settings. Before, it listed the names of servers from your Claude Code, Codex and Claude Desktop settings next to the fictional ones.
 
 ## 0.2.1
 
