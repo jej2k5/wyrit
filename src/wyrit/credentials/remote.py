@@ -209,7 +209,7 @@ async def _op_sdk_read(token, reference):
     from onepassword.client import Client
 
     client = await Client.authenticate(
-        auth=token, integration_name="Wyrit", integration_version="0.2.0",
+        auth=token, integration_name="Wyrit", integration_version="0.2.1",
     )
     return await client.secrets.resolve(reference)
 
