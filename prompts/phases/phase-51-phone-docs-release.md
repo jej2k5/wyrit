@@ -52,4 +52,21 @@ Offline. Assert:
 
 Produce the phase handoff, with the operator's console check: open `wyrit demo` at desktop width and at phone width, and walk through the status line, a write change with Undo, a worklet review and Runs.
 
+## Also in this phase: phase 50's leftovers
+
+From the phase 50 review and the operator's screenshots at 1440px:
+
+- **Raw labels on Runs.** "UNKNOWN actions in the last hour (N)" and "Runs that hit run_deadline (N)" still reach the page. Every summary label goes through the label table: "Calls with an unknown outcome in the last hour", "Runs that hit the time limit".
+- **Capture settings buttons.** "Turn on", "Update retention" and "Turn off and purge" repeat with the same accessible name for every server and capture type. Name the row, as other repeated controls do.
+- **Full run IDs.** The recording steps table and the MCPxy report link ("View run …") still print 64-character IDs. Shorten them the same way as run cards.
+- **The Runs filter row** runs past its panel at 1440px: the last select ends outside the box. Let the filters wrap inside the panel.
+- **Tool chips** in Live activity break mid-name ("tickets.close-" / "ticket"). Keep a chip on one line and truncate with an ellipsis, with the full name in the accessible name and a hover title.
+- **Run rows** still show a code preview as a sixth unlabelled column. Drop it from the row; the source stays in the expanded run.
+
+Tests: no raw summary label reaches the Runs page; capture buttons have unique accessible names; no 64-character ID is rendered anywhere; at 1440px no filter control extends past its panel and no chip wraps.
+
+Produce the phase handoff covering these too.
+
+**Files (operator note, 2026-12-01):** write every file as a regular file. buildctl refuses symlinks. `pyproject.toml` already packages `assets/*.svg`. The demo GIFs in `docs/media/` are recorded after this phase with `buildctl-drafts record`, so don't try to make them here. Keep the scenario files accurate instead.
+
 **Test secrets (operator note, 2026-11-23):** buildctl refuses any changed file containing a credential-shaped literal (`ghp_…`, `sk-…`, JWT-shaped strings, or `token = "<long literal>"`-style assignments), even a fake one, and fails the phase. Build fake secrets at runtime instead, for example `FAKE_TOKEN = "ghp_" + "x" * 36`, and assert on that variable; never write the assembled value into a source, fixture or snapshot file.
