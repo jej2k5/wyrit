@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-01)
 
 - The console has a shared status line, page tabs, a phone menu, and light and dark themes. Overview and Servers show recent calls in Live activity.
 - Servers show which tools can write. Turning writes on requires confirmation, and saved write changes offer Undo for 10 seconds. Remove actions are under More and open a confirmation dialog. For a server, it lists the tools agents will lose.
