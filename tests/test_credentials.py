@@ -16,6 +16,7 @@ import anyio
 import httpx
 from anyio.from_thread import start_blocking_portal
 
+from app_settings_support import isolate_app_settings
 from src.wyrit.capabilities import RunAuthorization
 from src.wyrit.capture import RunCapture
 from src.wyrit.configured_host import ConfiguredHost, ConnectionTestError, configured_host
@@ -78,6 +79,7 @@ class MemoryStore(WritableCredentialStore):
 
 class CredentialTests(unittest.TestCase):
     def setUp(self):
+        isolate_app_settings(self)
         self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.directory / "wyrit.toml"
         self.path.write_text(CONFIG)

@@ -9,11 +9,12 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.wyrit import cli
 from src.wyrit.cli_clients import clients
 from src.wyrit.cli_install import Installation
+from src.wyrit.credentials import CredentialError, Credentials
 
 
 @unittest.skipIf(os.name == "nt", "Fake executables use POSIX shebangs")
@@ -265,6 +266,7 @@ else:
         codex_config = state.with_name("config.toml")
         codex_config.write_text('[mcp_servers.wyrit]\ncommand = "wyrit"\n')
         self.claude.write_text(json.dumps({"mcpServers": {"wyrit": {"command": "wyrit"}}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"wyrit": {"command": "wyrit"}}}))
         for client in clients():
             client.change_skills("install", yes=True)
         executable.unlink()
@@ -272,14 +274,13 @@ else:
         skills = [path for client in clients() for path in client.skill_paths()]
         self.assertEqual(len(skills), 6)
         self.assertTrue(all(path.is_file() for path in skills))
-        with patch("builtins.input", side_effect=["y", "y"]) as prompt:
-            code, output = self.invoke("uninstall")
-        self.assertEqual(code, 0, output)
-        self.assertEqual(prompt.call_count, 2)
-        self.assertIn(f"{codex_config} under [mcp_servers.wyrit]. It does nothing without Codex.", output)
-        self.assertIn(f"{self.claude} under mcpServers.wyrit. It does nothing without Claude Code.", output)
+        code, output = self.invoke("uninstall", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("registration may be left in Codex. Run codex mcp remove wyrit", output)
+        self.assertIn("registration may be left in Claude Code. Run claude mcp remove", output)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
         self.assertTrue(all(not path.parent.exists() for path in skills))
+        self.assertEqual(json.loads(self.cursor.read_text()), {"mcpServers": {}})
         self.assertEqual(self.records(), [["uv", "tool", "uninstall", "wyrit"]])
 
     def test_setup_previews_the_installed_uv_tool_link(self):
@@ -449,13 +450,67 @@ else:
             '[credentials]\ndefault = "external"\n[credentials.stores.external]\ntype = "env"\n',
             encoding="utf-8",
         )
-        with patch("builtins.input", side_effect=["n", "n", "y", "y"]):
+        with patch("builtins.input", side_effect=["y", "n", "n", "y", "y"]):
             code, output = self.invoke("uninstall", "--purge")
         self.assertEqual(code, 0, output)
         self.assertFalse(self.config.exists())
         self.assertFalse(self.config.with_suffix(".install.json").exists())
         self.assertIn("wyrit", json.loads(self.claude.read_text())["mcpServers"])
         self.assertEqual(json.loads(self.cursor.read_text()), self.other)
+
+    def test_purge_lists_names_and_decline_leaves_everything(self):
+        self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
+        before = self.snapshot()
+        value = "private test value " + str(13579)
+        store = Mock()
+        store.names.return_value = ("SECOND_NAME", "FIRST_NAME")
+        store.get.return_value = value
+        with patch.object(Credentials, "open", return_value=store), patch("builtins.input", return_value="n"):
+            code, output = self.invoke("uninstall", "--purge")
+        self.assertEqual(code, 0, output)
+        self.assertIn("auto / FIRST_NAME", output)
+        self.assertIn("auto / SECOND_NAME", output)
+        self.assertNotIn(value, output)
+        store.delete.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+        with patch.object(Credentials, "open", return_value=store):
+            self.assertEqual(self.invoke("uninstall", "--purge", "--yes")[0], 0)
+        self.assertEqual([args[0] for args, _ in store.delete.call_args_list], ["FIRST_NAME", "SECOND_NAME"])
+        self.assertFalse(self.config.exists())
+
+    def test_purge_with_unavailable_or_locked_store_changes_nothing(self):
+        self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
+        before = self.snapshot()
+        error = CredentialError("Locked")
+        store = Mock()
+        store.names.return_value = ("FIRST_NAME",)
+        store.get.side_effect = error
+        for options in ({"side_effect": error}, {"return_value": store}):
+            with self.subTest(options=options), patch.object(Credentials, "open", **options):
+                code, output = self.invoke("uninstall", "--purge", "--yes")
+                self.assertEqual(code, 1, output)
+                self.assertIn("Unlock the credential store", output)
+                self.assertEqual(self.snapshot(), before)
+        store.delete.assert_not_called()
+
+    def test_uninstall_preflight_leaves_everything_on_invalid_config_or_missing_uv(self):
+        self.assertEqual(self.invoke("setup", "--no-open", "--yes")[0], 0)
+        original = self.config.read_bytes()
+        self.config.write_text("[broken")
+        before = self.snapshot()
+        code, output = self.invoke("uninstall", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Fix the TOML and retry.", output)
+        self.assertEqual(self.snapshot(), before)
+
+        self.config.write_bytes(original)
+        (self.bin / "uv").unlink()
+        before = self.snapshot()
+        code, output = self.invoke("uninstall", "--yes")
+        self.assertEqual(code, 1, output)
+        self.assertIn("uv is missing from PATH.", output)
+        self.assertEqual(self.snapshot(), before)
 
     def test_missing_uv_gives_a_plain_fix(self):
         (self.bin / "uv").unlink()

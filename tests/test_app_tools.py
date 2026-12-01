@@ -18,8 +18,9 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import Implementation
 
 from native_support import _unsupported_reason
-from src.wyrit.app_tools import (app_config_revision, app_inventories, import_app_tools,
+from src.wyrit.app_tools import (APP_REPORT_RETENTION, app_config_revision, app_inventories, import_app_tools,
                                  publish_app_inventory, select_app)
+from src.wyrit.capture import contains_credential
 from src.wyrit.cli import main as cli
 from src.wyrit.configured_host import ConfiguredHost, configured_host
 from src.wyrit.console.configuration import Configuration
@@ -256,6 +257,35 @@ class AppToolsTests(unittest.TestCase):
         self.assertEqual(stopped["tools"], [])
 
     @patch("src.wyrit.app_tools.time")
+    @patch("src.wyrit.app_tools._process_exists", side_effect={101, 202}.__contains__)
+    def test_old_reports_are_pruned_on_shutdown_and_read(self, process_exists, clock):
+        config = load_config(self.config)
+        now = APP_REPORT_RETENTION + 200
+
+        def publish(app, host_id, heartbeat, pid=101, stopped=False):
+            clock.time.return_value = heartbeat
+            revision = app_config_revision(self.config, app, self.cwd)[1:]
+            with patch("src.wyrit.app_tools.os.getpid", return_value=pid):
+                publish_app_inventory(self.config, config.ledger_path, app, self.cwd,
+                                      revision, [host_id], [], host_id=host_id, stopped=stopped)
+
+        def reports():
+            return {path.name.split(".")[-2] for path in self.home.glob("*.app-tools.*.json")}
+
+        publish("cursor", "old-stopped", 100, stopped=True)
+        publish("cursor", "crashed", 110, pid=303)
+        publish("cursor", "live", now - 3)
+        publish("cursor", "other-live", now - 2, pid=202)
+        publish("cursor", "shutdown", now, stopped=True)
+        self.assertEqual(reports(), {"live", "other-live", "shutdown"})
+
+        publish("codex", "expired", 100)
+        publish("codex", "newest-expired", 110, pid=202)
+        clock.time.return_value = now
+        self.assertIn({"report": ["newest-expired"], "servers": []}, app_inventories(self.config, config))
+        self.assertEqual(reports(), {"live", "other-live", "shutdown", "newest-expired"})
+
+    @patch("src.wyrit.app_tools.time")
     def test_app_inventory_heartbeat_task(self, clock):
         portal = Mock()
         host = ConfiguredHost(portal)
@@ -384,7 +414,8 @@ env_http_headers = {{ "X-Extra" = "PHASE43_EXTRA_HEADER" }}
         self.assertEqual(select_app(None, "cursor")[0], None)
 
     def test_stdio_secret_reload_console_and_status(self):
-        secret = "ghp_" + "x" * 36
+        secret = "pat test value " + str(731942)
+        self.assertFalse(contains_credential(secret))
         patterned_secret = "ghp_" + "y" * 36
         numeric_secret = str(987654321)
         custom_secret = "internal-" + "region-42"
@@ -467,12 +498,13 @@ server.run()
             self.assertIn(value, json.dumps(actual))
         descriptions = {tool.id: tool.description for tool in host.inventory()["fixture"][1]}
         self.assertEqual(descriptions["fixture.configuration"], workdir)
+        configuration_source = f"return {json.dumps([workdir, base_url])};"
+        self.assertFalse(contains_credential(configuration_source))
         result = execute('return await tools.call("fixture.fingerprint", {});')
         self.assertNotIn(secret, json.dumps(result))
         if not _unsupported_reason():
             self.assertIn(fingerprint, json.dumps(result))
-            self.assertEqual(execute(f"return {json.dumps([workdir, base_url])};")["value"],
-                             [workdir, base_url])
+            self.assertEqual(execute(configuration_source)["value"], [workdir, base_url])
             echoed = execute('try { await tools.call("fixture.echo", {}); } catch (error) { return error.code; }')
             self.assertEqual(echoed["value"], "INVALID_RESULT")
             denied = execute('try { await tools.call("fixture.update", {}); } catch (error) { return error.reason; }')

@@ -29,8 +29,15 @@ function button(label, action, className) {
   return element;
 }
 
+function emptyState(text, className) {
+  const element = node("p", text, className);
+  element.setAttribute("role", "status");
+  element.setAttribute("aria-label", text);
+  return element;
+}
+
 function table(headers, rows, empty) {
-  if (!rows.length) return node("p", empty, "prose muted");
+  if (!rows.length) return emptyState(empty, "prose muted");
   const table = node("table");
   const head = table.createTHead().insertRow();
   for (const label of headers) {
@@ -256,6 +263,10 @@ function health(status, count, lastSeen) {
   const text = lastSeen != null ? label + " (last seen " + timeLabel(lastSeen) + ")" :
     count === undefined ? label : label + " " + count;
   const element = node("span");
+  if (status === "not_running") {
+    element.setAttribute("role", "group");
+    element.setAttribute("aria-label", text);
+  }
   const mark = node("span", glyph, "glyph " + color);
   mark.setAttribute("aria-hidden", "true");
   element.append(mark, node("span", text,
@@ -1319,7 +1330,7 @@ function renderOverview(data) {
     list.append(row);
   }
   document.getElementById("needs-you").replaceChildren(data.attention.length ? list :
-    node("p", "Nothing needs your attention.", "muted"));
+    emptyState("Nothing needs your attention.", "muted"));
   document.getElementById("overview-servers").replaceChildren(table(
     ["Server", "Transport and target", "Health", "Tools"],
     data.servers.map(server => {

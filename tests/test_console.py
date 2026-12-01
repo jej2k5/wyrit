@@ -30,12 +30,15 @@ from src.wyrit.host_config import load_config
 from src.wyrit.ledger import append_record, open_ledger, read_ledger
 from src.wyrit.worklets import Worklets
 
+from app_settings_support import isolate_app_settings
+
 from test_credentials import MemoryStore
 from test_live_sessions import FIXTURE
 
 
 class ConsoleTests(unittest.TestCase):
     def setUp(self):
+        isolate_app_settings(self)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.directory / "wyrit.toml"
         self.path.write_text("# Operator comment\n[servers]\n", encoding="utf-8")
@@ -465,7 +468,6 @@ X-Desktop = { secret = "current" }
             expect(page.get_by_role("status").filter(has_text="Could not reach the console.")).to_be_visible()
             self.assertEqual(errors, [])
 
-    @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
     def test_overview_renders_empty_state_and_machine_text(self):
         asset = Path(__file__).resolve().parents[1] / "src/wyrit/console/assets/console.js"
         script = r"""
@@ -488,18 +490,25 @@ const document = {
 };
 const code = fs.readFileSync(process.argv[2], "utf8");
 const context = vm.createContext({document, URLSearchParams, health: status => status, outcome: value => value,
-  timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: "",
-  table: (headers, rows, empty) => rows.length ? rows : empty});
-const node = code.slice(code.indexOf("function node("), code.indexOf("function button("));
+  timeLabel: String, elapsed: String, sources: refs => refs, monitorEpoch: ""});
+const node = code.slice(code.indexOf("function node("), code.indexOf("function message("));
 const render = code.slice(code.indexOf("function setNavCount("), code.indexOf("let overviewSnapshot"));
 vm.runInContext(node + render, context);
 const headlines = {connected: 0, total: 0, runs: 0, success_rate: null, writes_denied: 0, worklets_waiting: 0};
 const data = {headlines, attention: [], servers: [], last_runs: []};
 context.renderOverview(data);
 assert.equal(panels.get("headlines").children.length, 4);
-assert.equal(panels.get("needs-you").children[0].textContent, "Nothing needs your attention.");
-assert.equal(panels.get("overview-servers").children[0], "No downstream servers configured.");
-assert.equal(panels.get("overview-runs").children[0], "No recorded runs.");
+for (const [id, text] of [
+  ["needs-you", "Nothing needs your attention."],
+  ["overview-servers", "No downstream servers configured."],
+  ["overview-runs", "No recorded runs."],
+]) {
+  const empty = panels.get(id).children[0];
+  assert.equal(empty.textContent, text);
+  assert.ok(!empty.hidden && empty["aria-hidden"] !== "true");
+  assert.equal(empty.role, "status");
+  assert.equal(empty["aria-label"], text);
+}
 
 const counters = code.slice(code.indexOf("const healthStates ="), code.indexOf("function renderServers()"));
 vm.runInContext(`let state = {servers: [], app_servers: [
@@ -525,9 +534,15 @@ assert.ok(healthCounts().includes("Not running 1"));
 Object.assign(headlines, {connected: 0, total: 3, not_used: 0, not_running: 3, exposed: 0});
 context.renderOverview(data);
 assert.equal(strip(), "0 connected · 0 exposed capabilities · 3 not running");
-assert.match(context.health("not_running", undefined, 100).children[1].textContent,
-  /^Not running \(last seen .+\)$/);
+const previous = context.health("not_running", undefined, 100);
+const [glyph, label] = previous.children;
+assert.equal(label.textContent, "Not running (last seen 100)");
+assert.ok(!previous.hidden && !label.hidden && label["aria-hidden"] !== "true");
+assert.equal(glyph["aria-hidden"], "true");
+assert.equal(previous.role, "group");
+assert.equal(previous["aria-label"], label.textContent);
 
+context.table = (headers, rows) => rows;
 data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
 data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});
 data.attention.push(

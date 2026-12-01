@@ -108,6 +108,26 @@ class LiveSessionTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail("Timed out waiting for downstream session state")
 
+    def test_oversized_stdout_ends_only_that_server_session(self):
+        source = FIXTURE.replace('        if params["arguments"].get("block"):',
+                                 '        if params["arguments"].get("oversize"):\n'
+                                 '            sys.stdout.write("x" * 100000)\n'
+                                 '            sys.stdout.flush()\n'
+                                 '            time.sleep(60)\n'
+                                 '        if params["arguments"].get("block"):')
+        self.fixture.write_text(source, encoding="utf-8")
+        with patch("src.wyrit.configured_host.STDOUT_LINE_LIMIT", 65536):
+            host = self.enterContext(configured_host(self.write_config(
+                self.server("noisy"), self.server("quiet"),
+            )))
+            with self.assertRaises(CallError) as failure:
+                host.dispatch("noisy.original", {"oversize": True}, deadline=time.monotonic() + 5)
+            self.assertEqual(failure.exception.code, "OUTCOME_UNKNOWN")
+            self.wait_for(lambda: host.health["noisy"].status == "down")
+            self.assertEqual(host.health["noisy"].reason, "sent a message larger than 16 MB")
+            result = host.dispatch("quiet.original", {}, deadline=time.monotonic() + 5)
+            self.assertIn("pid", result)
+
     def test_execute_catalog_changes_are_advertised_to_the_client(self):
         fixture = self.server("fixture") + "deny_writes = false\n"
         host = self.enterContext(configured_host(self.write_config(fixture)))

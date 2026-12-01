@@ -14,6 +14,7 @@ from anyio import run
 import httpx
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from app_settings_support import isolate_app_settings
 from native_support import require_native
 import test_console
 from src.wyrit.capabilities import RunAuthorization
@@ -28,6 +29,7 @@ from src.wyrit.runtime import RunResult
 
 class MCPxyPairingTests(unittest.TestCase):
     def setUp(self):
+        isolate_app_settings(self)
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.ledger = directory / "runs.jsonl"
         self.path = directory / "wyrit.toml"

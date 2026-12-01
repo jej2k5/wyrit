@@ -214,6 +214,12 @@ class _Connection:
 
 STARTUP_TIMEOUT = 5
 STDERR_LIMIT = 8192
+STDOUT_LINE_LIMIT = 16 * 1024 * 1024
+OVERSIZED_MESSAGE_REASON = "sent a message larger than 16 MB"
+
+
+class _OversizedMessage(Exception):
+    pass
 
 
 class _ServerExit(Exception):
@@ -226,7 +232,6 @@ class _ServerExit(Exception):
 @asynccontextmanager
 async def _stdio_streams(server):
     import anyio
-    from anyio.streams.text import TextReceiveStream
     from mcp import types
     from mcp.client.stdio import get_default_environment
     from mcp.shared.message import SessionMessage
@@ -255,15 +260,20 @@ async def _stdio_streams(server):
 
     async def read_stdout():
         async with incoming:
-            buffer = ""
-            async for chunk in TextReceiveStream(process.stdout):
-                lines = (buffer + chunk).split("\n")
-                buffer = lines.pop()
-                for line in lines:
+            buffer = bytearray()
+            async for chunk in process.stdout:
+                lines = chunk.split(b"\n")
+                for index, part in enumerate(lines):
+                    if len(buffer) + len(part) > STDOUT_LINE_LIMIT:
+                        raise _OversizedMessage
+                    buffer.extend(part)
+                    if index == len(lines) - 1:
+                        break
                     try:
-                        message = SessionMessage(types.JSONRPCMessage.model_validate_json(line))
+                        message = SessionMessage(types.JSONRPCMessage.model_validate_json(buffer))
                     except ValueError as error:
                         message = error
+                    buffer.clear()
                     await incoming.send(message)
 
     async def write_stdin():
@@ -319,6 +329,8 @@ async def _stdio_streams(server):
 def _connection_reason(error, secrets, fallback):
     while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
         error = error.exceptions[0]
+    if isinstance(error, _OversizedMessage):
+        return OVERSIZED_MESSAGE_REASON
     if isinstance(error, _ServerExit):
         reason = f"Server exited with code {error.code}"
         excerpt = redact(error.stderr, secrets)[0]
@@ -587,7 +599,8 @@ class ConfiguredHost:
                             reason = "Downstream session lost or tool refresh failed"
             except Exception as error:
                 detail = _connection_reason(error, secrets | self._secrets, reason)
-                if detail != reason and reason.startswith("Downstream session lost"):
+                if (detail not in (reason, OVERSIZED_MESSAGE_REASON)
+                        and reason.startswith("Downstream session lost")):
                     detail = "Downstream session lost. " + detail
                 reason = detail
             finally:
