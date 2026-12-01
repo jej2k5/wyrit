@@ -24,6 +24,8 @@ Get the HTTPS Streamable HTTP endpoint and store the credential it needs. The fi
 12. Select **Test connection** and look for `Connection succeeded.` followed by the tool count.
 13. Select **Save server** after the test passes.
 
+![The Add server form on the Servers page](images/add-server.png)
+
 ### In wyrit.toml
 
 1. Add the server and header tables. This example uses the default credential store.

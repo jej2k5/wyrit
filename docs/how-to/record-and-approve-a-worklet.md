@@ -19,6 +19,8 @@ Connect your app. Install the `record-a-worklet` and `make-a-worklet` skills whe
 9. Select **Approve**.
 10. Ask the agent to call `run_worklet` with the approved name and arguments.
 
+![A worklet waiting for review, with its source, recorded steps, tools, and Approve](images/worklet-review.png)
+
 ## Check it worked
 
 Find the worklet in the library and check its run history. Compare the result with the job you recorded.

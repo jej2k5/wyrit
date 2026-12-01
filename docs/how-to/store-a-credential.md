@@ -17,6 +17,8 @@ Choose a store the host can access. Use the desktop store with a supported crede
 7. Reference the credential by name in the server's header settings. The host resolves it when opening the HTTPS session and sends it in the header. The script sandbox never receives the credential.
 8. Select **Test** on the credential row.
 
+![The Credentials page with the harbor-reference credential and its Test button](images/credentials.png)
+
 ## Check it worked
 
 Read the test result. Wyrit checks discovery on servers using the reference or checks presence if it is unused. To replace the value, select **Rotate**, enter the replacement, then select **Rotate credential**. For a read-only store, update its source and use **Reload** on the store. Restart separate MCP hosts to refresh connections, then test again.

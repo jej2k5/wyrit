@@ -22,6 +22,8 @@ Register Wyrit with the app. Wyrit imports supported stdio and HTTPS Streamable 
 
 ## Check it worked
 
+![The Servers page with From your apps open, showing an app server that is not used yet](images/servers-app-servers.png)
+
 Make another Wyrit request from the app. Select **Reload** in the console if you edited the file. Check that the tool is read-only or that the excluded server is gone from the app server list.
 
 ## Undo
