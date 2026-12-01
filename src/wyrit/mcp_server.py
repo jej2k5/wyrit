@@ -5,14 +5,16 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import json
 import logging
+from pathlib import Path
 from sqlite3 import Error as StorageError
 from uuid import uuid4
 from typing import Any
 
-from anyio import BrokenResourceError, ClosedResourceError, CancelScope, create_task_group, sleep, to_thread
+from anyio import BrokenResourceError, ClosedResourceError, CancelScope, Lock, create_task_group, sleep, to_thread
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from .app_tools import APPS, app_config_revision, select_app
 from .capabilities import Capability, CapabilityRegistry
 from .capture import RunCapture
 from .catalog import _EXECUTE_DESCRIPTION, _execute_description, _worklet_class, _worklet_description
@@ -25,7 +27,7 @@ from .worklet_skills import skill_text
 
 
 def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
-                  budgets=None, ledger_path=None):
+                  budgets=None, ledger_path=None, config_path=None, tools_from=None):
     """Build a server for one trust scope using an operator-selected allowlist."""
     live = isinstance(registry, ConfiguredHost)
     allowed = None if allowed_capability_ids is None else frozenset(allowed_capability_ids)
@@ -67,7 +69,7 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
                 ids = ids if allowed is None else allowed.intersection(ids)
                 worklet = None
             return _RunBinding(ids, route, limits, ledger_path=path, tracks_send=True,
-                               capture=capture, worklet=worklet)
+                               capture=capture, worklet=worklet, notice=registry.app_tools_notice)
 
     # Configured transports mark the send boundary at downstream admission.
     host = ProxyHost(catalog_provider=catalog_provider)
@@ -76,7 +78,7 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
 
     @asynccontextmanager
     async def lifespan(_server):
-        state = {"watching": False, "session": uuid4().hex, "store": None}
+        state = {"watching": False, "session": uuid4().hex, "store": None, "app_lock": Lock(), "app_revision": None}
         try:
             async with create_task_group() as tasks:
                 state["tasks"] = tasks
@@ -181,6 +183,28 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
             return tools
 
     server = WyritMCP("wyrit", lifespan=lifespan)
+    if live and config_path is not None:
+        handle_message = server._mcp_server._handle_message
+        cwd = Path.cwd()
+
+        async def load_client_tools(message, session, state, *args):
+            if session.client_params is not None:
+                async with state["app_lock"]:
+                    app, notice = select_app(tools_from, session.client_params.clientInfo.name)
+                    revision = app_config_revision(config_path, app, cwd)
+                    if revision != state["app_revision"]:
+                        registry.app_context = (config_path, app, cwd, notice)
+                        try:
+                            await to_thread.run_sync(registry.reload, config_path)
+                        except ConfigError:
+                            # Keep serving the last validated configuration during an incomplete edit.
+                            pass
+                        else:
+                            state["app_revision"] = revision
+            return await handle_message(message, session, state, *args)
+
+        server._mcp_server._handle_message = load_client_tools
+
     if live:
         get_capabilities = server._mcp_server.get_capabilities
 
@@ -198,6 +222,10 @@ def create_server(registry, dispatch=None, *, allowed_capability_ids=None,
     @server.prompt()
     def make_a_worklet() -> str:
         return skill_text("make-a-worklet")
+
+    @server.prompt()
+    def use_wyrit() -> str:
+        return skill_text("use-wyrit")
 
     @server.tool()
     async def start_recording(name: str, goal: str, ctx: Context) -> dict[str, Any]:
@@ -340,6 +368,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--config", metavar="PATH", help="load downstream server configuration from TOML")
     mode.add_argument("--demo", action="store_true", help="serve the local demonstration capabilities")
+    parser.add_argument("--tools-from", choices=APPS)
     args = parser.parse_args(argv)
     if args.demo:
         _run_demo()
@@ -351,7 +380,7 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         with configured_host(config) as host:
-            server = create_server(host)
+            server = create_server(host, config_path=Path(args.config).resolve(), tools_from=args.tools_from)
             server.run(transport="stdio")
     except ConfigError as exc:
         parser.exit(2, f"wyrit: {exc}\n")

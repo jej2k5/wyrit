@@ -161,7 +161,7 @@ class LiveSessionTests(unittest.TestCase):
             return json.loads(reply.content[0].text)
 
         self.assertEqual(search("broken")["unavailable"][0]["reason"],
-                         "Downstream connection failed")
+                         "Server exited with code 1")
         self.assertEqual(search("fixture.original")["matches"][0]["id"], "fixture.original")
         pid = int((self.directory / "fixture").read_text())
         healthy = host.health["healthy"]

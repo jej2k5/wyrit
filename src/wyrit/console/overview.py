@@ -4,7 +4,7 @@ from ..worklets import REVIEW_STATES
 from .monitoring import active_health, run_period_start, write_denied
 
 
-def overview(monitor, host, config, *, now):
+def overview(monitor, host, config, *, now, app_servers=()):
     today = run_period_start("today", now)
     hour = run_period_start("hour", now)
     active = active_health(monitor.health.poll(), host.monitor_id)
@@ -20,6 +20,15 @@ def overview(monitor, host, config, *, now):
         })
         if status == "down":
             attention.append({"kind": "server", "name": server.name, "refs": [row["ref"]]})
+
+    for server in app_servers:
+        row = {"name": server["name"], "source": server["source"],
+               "health": server["health"], "tools": server.get("exposed", 0)}
+        if "last_seen" in server:
+            row["last_seen"] = server["last_seen"]
+        servers.append(row)
+        if server["health"] == "down":
+            attention.append({"kind": "server", "name": server["name"], "refs": []})
 
     worklets = [worklet for worklet in host.worklets() if worklet["state"] in REVIEW_STATES]
     attention.extend({"kind": "worklet", "name": worklet["name"], "state": worklet["state"]}
@@ -58,6 +67,9 @@ def overview(monitor, host, config, *, now):
         "epoch": monitor.epoch, "servers": servers, "last_runs": last_runs, "attention": attention,
         "headlines": {
             "connected": sum(server["health"] == "connected" for server in servers),
+            "exposed": sum(server["tools"] for server in servers if server["health"] == "connected"),
+            "not_used": sum(server["health"] == "not_used" for server in servers),
+            "not_running": sum(server["health"] == "not_running" for server in servers),
             "total": len(servers), "runs": count, "success_rate": succeeded / count if count else None,
             "writes_denied": writes, "worklets_waiting": len(worklets),
         },

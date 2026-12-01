@@ -17,10 +17,12 @@ wyrit setup --no-open
 To register with Codex manually, replace both example paths with your installed Wyrit launcher and config file.
 
 ```sh
-codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml
+codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wyrit.toml --tools-from codex
 ```
 
-## Add a local MCP server
+Restart your app after setup. If it already has supported MCP servers, you can use them through Wyrit without adding any servers to `wyrit.toml`. Ask the agent to use Wyrit for a read-only job that needs several calls, then open **Runs** in the console to see the calls.
+
+## Add a local MCP server if you need one
 
 The following server implements one read-only MCP tool. The commands use a separate Python environment for the downstream server. Run this block once in a POSIX shell with Python 3.11 or later.
 

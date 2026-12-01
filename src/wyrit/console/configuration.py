@@ -11,6 +11,7 @@ from threading import Lock
 
 from ..capture import contains_credential
 from ..credentials import CloudCredentialError
+from ..app_tools import app_inventories, app_server_rows
 from ..host_config import ConfigError, _ENV_NAME, load_config, validate_config
 from ..mcp_adapter import _contains_secret
 from .credential_page import CredentialPage
@@ -130,8 +131,20 @@ class Configuration:
                     for name in names
                 ],
             })
+        app_servers = app_server_rows(config, app_inventories(self.path, config))
+        for server in app_servers:
+            settings = config.app_tools_policy.get(server["name"], {})
+            for tool in server["tools"]:
+                tool["marked_read"] = settings.get(tool["name"], {}).get("classification") == "read"
+        used = {(server["name"], tool["name"]) for server in app_servers for tool in server["tools"]}
         return {
             "servers": servers,
+            "app_servers": app_servers,
+            "unused_app_policy": [
+                {"server": name, "tool": tool, "classification": settings["classification"]}
+                for name, tools in config.app_tools_policy.items() for tool, settings in tools.items()
+                if "classification" in settings and (name, tool) not in used
+            ],
             "limits": config.budgets().report(),
             "overrides": config.limits,
             "revision": sha256(content).hexdigest(),
@@ -155,7 +168,21 @@ class Configuration:
         servers = data.setdefault("servers", {})
         if not isinstance(servers, dict):
             raise ConfigError("Fix the servers table in the configuration file.")
-        if action == "limits":
+        if action == "app_tools_read":
+            config = load_config(self.path, resolve_environment=False)
+            rows = app_server_rows(config, app_inventories(self.path, config))
+            source = request.get("source")
+            eligible = {tool["name"] for row in rows if row["name"] == name and row["source"] == source
+                        for tool in row["tools"] if not tool.get("destructive")}
+            tools = request.get("tools")
+            if (not isinstance(tools, list) or not tools
+                    or any(not isinstance(tool, str) or tool not in eligible for tool in tools)):
+                raise ConfigError("Select app tools that can be marked read-only.")
+            app = data.setdefault("app_tools", {}).setdefault("policy", {})
+            policies = app.setdefault(name, {}).setdefault("tools", {})
+            for tool in tools:
+                policies.setdefault(tool, {})["classification"] = "read"
+        elif action == "limits":
             if name is None:
                 data["limits"] = request.get("limits")
             else:

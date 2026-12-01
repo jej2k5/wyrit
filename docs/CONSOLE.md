@@ -18,7 +18,9 @@ Select a successful run with retained source to save it as a worklet. To use sev
 
 ## Servers
 
-Add, edit, test, enable, or remove downstream servers. Use credential references for HTTPS headers. **Reload file** picks up changes made outside this console.
+Add, edit, test, enable, or remove downstream servers. Use credential references for HTTPS headers. App server rows show their source, tools, and last reported health. **Not used yet** means no app session has loaded the current app settings. **Not running** means every report for the server has stopped or expired. The row shows when a host last reported it. Connection failures show a reason, including a short stderr excerpt when Wyrit can show it safely. Edit the connection in the app that owns it.
+
+Use **Mark read-only** for one tool. To change several on the same server, select the tools and choose **Mark the selected tools read-only**. Wyrit saves the change in `wyrit.toml`. The app applies it on its next request to Wyrit. Removed servers leave their saved tool settings visible as unused. **Reload file** picks up changes made outside this console.
 
 ## Capabilities and policy
 

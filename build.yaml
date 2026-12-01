@@ -118,7 +118,8 @@
     "documented": 37,
     "codex": 39,
     "linux-docker": 41,
-    "py311": 42
+    "py311": 42,
+    "app-tools": 46
   },
   "checkpoints": {
     "before_phases": [
@@ -756,6 +757,67 @@
           "src/",
           "tests/",
           "examples/container/Dockerfile",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 43,
+      "name": "Use the tools the app already has",
+      "prompt": "prompts/phases/phase-43-app-tools.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "README.md",
+          "docs/QUICKSTART.md",
+          "docs/REFERENCE.md",
+          "docs/CONSOLE.md",
+          "wyrit.example.toml",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 44,
+      "name": "Match secret names by whole word",
+      "prompt": "prompts/phases/phase-44-secret-key-names.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/REFERENCE.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 45,
+      "name": "App servers in the counts, with reasons and read-only tools",
+      "prompt": "prompts/phases/phase-45-app-servers-console.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/REFERENCE.md",
+          "docs/CONSOLE.md",
+          "docs/HANDOFF_PHASE_{phase}.md"
+        ],
+        "merge_policy": "human"
+      }
+    },
+    {
+      "number": 46,
+      "name": "Don't show health from a host that has stopped",
+      "prompt": "prompts/phases/phase-46-stale-app-health.md",
+      "acceptance": {
+        "allowed_paths": [
+          "src/",
+          "tests/",
+          "docs/CONSOLE.md",
           "docs/HANDOFF_PHASE_{phase}.md"
         ],
         "merge_policy": "human"

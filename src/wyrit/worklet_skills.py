@@ -2,7 +2,7 @@
 
 from importlib.resources import files
 
-SKILLS = ("record-a-worklet", "make-a-worklet")
+SKILLS = ("record-a-worklet", "make-a-worklet", "use-wyrit")
 
 
 def skill_text(name):

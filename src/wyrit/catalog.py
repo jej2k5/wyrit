@@ -6,6 +6,8 @@ import json
 _DESCRIPTION_BYTES = 8 * 1024
 _CATALOG_LIMIT = 60
 _EXECUTE_DESCRIPTION = (
+    "Use execute for multi-step jobs, jobs over a list, and jobs that combine servers. "
+    "Use it for changes so write policy applies and the run is recorded.\n"
     "Run a JavaScript async function body. Use return to produce a JSON value.\n"
     'Inside the script, await tools.call("capability.id", args) for a JSON result. '
     "A rejected call throws an Error with read-only code and capability fields.\n"

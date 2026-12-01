@@ -87,6 +87,7 @@ class _RunBinding:
     capture: RunCapture | None = None
     worklet: dict[str, Any] | None = None
     capabilities: dict[str, Capability] | None = None
+    notice: str | None = None
 
 
 class Host:
@@ -195,7 +196,7 @@ class Host:
                 budgets=binding.budgets, ledger_path=binding.ledger_path,
                 tracks_send=binding.tracks_send, _capture=binding.capture,
                 worklet=metadata, arguments=arguments, ledger_sink=self._ledger_sink,
-                context_id=context_id, local_echo=False,
+                context_id=context_id, local_echo=False, notice=binding.notice,
                 isolate_dispatch=binding.capabilities is not None,
             )
 

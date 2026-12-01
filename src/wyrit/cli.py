@@ -1,6 +1,7 @@
 """Operator commands for installing, running, and diagnosing Wyrit."""
 
 import argparse
+from collections import Counter
 import http.client
 from importlib.metadata import PackageNotFoundError
 from importlib.resources import files
@@ -10,8 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
+from .app_tools import APPS, app_inventories, app_server_rows
 from .cli_clients import CodexClient, OperatorError, clients
 from .host_config import ConfigError
 from .cli_install import (
@@ -95,16 +98,20 @@ def console_check(path, port):
         connection.request("GET", "/api/cli-status")
         response = connection.getresponse()
         if response.status == 200:
-            data = json.loads(response.read(4096))
+            data = json.loads(response.read(1024 * 1024))
             if isinstance(data, dict) and data.get("config") == config_identity(path):
                 healthy = data.get("healthy")
                 if type(healthy) is int and healthy >= 0:
-                    return healthy
+                    return data
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
         connection.close()
     return None
+
+
+SERVER_HEALTH_LABELS = {"not_used": "not used yet", "pending": "pending reload",
+                        "not_running": "not running"}
 
 
 def status(args, *, doctor=False):
@@ -117,22 +124,59 @@ def status(args, *, doctor=False):
 
     config, message = config_check(args.config)
     checks.append((config is not None, message))
-    healthy = console_check(args.config, args.port)
+    console = console_check(args.config, args.port)
     if config is not None:
-        total = len(config.servers)
-        enabled = sum(server.enabled for server in config.servers)
-        if healthy is None and enabled:
-            checks.append((False, f"{total} servers configured. Health is unknown. Start wyrit console to check."))
+        inventories = app_inventories(args.config, config)
+        apps = app_server_rows(config, inventories)
+        native = console.get("servers") if console is not None else None
+        if native is None:
+            native = [{"name": server.name, "source": "wyrit.toml",
+                       "health": "unknown" if server.enabled else "disabled", "reason": None}
+                      for server in config.servers]
+        rows = [*native, *apps]
+        if rows:
+            sources = [f"{len(config.servers)} in wyrit.toml"]
+            sources.extend(f"{sum(row['source'] == source for row in apps)} from {source}"
+                           for source in dict.fromkeys(row["source"] for row in apps))
+            counts = Counter(row["health"] for row in rows)
+            health_summary = ", ".join(f"{count} {SERVER_HEALTH_LABELS.get(health, health)}"
+                                       for health, count in sorted(counts.items()))
+            checks.append((True, f"{len(rows)} servers: " + ", ".join(sources) + f". {health_summary}."))
         else:
-            healthy_count = healthy or 0
-            message = f"{total} servers configured. {healthy_count} healthy."
-            if healthy_count < enabled:
-                message += " Check server connections in the console."
-            checks.append((healthy_count >= enabled, message))
+            checks.append((True, "0 servers configured. 0 healthy."))
+        for row in rows:
+            health = row["health"]
+            source = row["source"]
+            label = f"{row['name']} in wyrit.toml" if source == "wyrit.toml" else f"{row['name']} from {source}"
+            status_label = SERVER_HEALTH_LABELS.get(health, health)
+            if health == "not_running":
+                seen = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(row["last_seen"]))
+                status_label += f" (last seen {seen})"
+            message = f"{label}: {status_label}."
+            reason = row["reason"]
+            if reason:
+                message += f" {reason}."
+            passed = health in {"connected", "disabled"}
+            if doctor and not passed:
+                if health in {"not_used", "not_running"}:
+                    message += f" Start a Wyrit session from {source}."
+                elif health == "pending":
+                    message += " Reload the configuration in the console."
+                elif health == "unknown":
+                    message += " Start wyrit console."
+                elif reason and "command was not found" in reason:
+                    message += " Check the server command on PATH."
+                elif reason and "timed out" in reason:
+                    message += " Check whether the server answers MCP initialization."
+                else:
+                    message += " Check the server's MCP settings."
+            checks.append((passed, message))
+        for inventory in inventories:
+            checks.extend((True, line) for line in inventory["report"])
         checks.append(credential_check(config.credentials, probe=doctor))
     elif not doctor:
         checks.append((False, "Server health and the credential store are unknown until the config loads."))
-    checks.append((healthy is not None, "The console is running." if healthy is not None
+    checks.append((console is not None, "The console is running." if console is not None
                    else "The console is not running for this config. Start wyrit console."))
     detected = list(clients())
     if not detected:
@@ -141,8 +185,8 @@ def status(args, *, doctor=False):
         for path in client.skill_paths():
             if path.is_file():
                 checks.append((True, f"Installed skill at {path}."))
-            elif isinstance(client, CodexClient):
-                checks.append((False, f"Codex skill {path.parent.name} is missing. Run wyrit setup to install it."))
+            else:
+                checks.append((False, f"{client.name} skill {path.parent.name} is missing. Run wyrit setup to install it."))
         if isinstance(client, CodexClient) and not client.command:
             checks.append((False, "Wyrit registration is missing from Codex. "
                            "Put codex on PATH, then run wyrit setup."))
@@ -203,7 +247,7 @@ def setup(args):
     if args.print_only:
         for client in detected:
             print(f"{client.name} ({client.path})")
-            print(client.plan(entry))
+            print(client.plan(client.registration_entry(entry)))
             for path in client.skill_paths():
                 print(path)
         return 0
@@ -229,14 +273,15 @@ def setup(args):
     failed = False
     for client in detected:
         try:
+            app_entry = client.registration_entry(entry)
             if isinstance(client, CodexClient) and not client.command:
                 client.change_skills("install", yes=args.yes)
                 if all(path.is_file() for path in client.skill_paths()):
                     print("Codex skills are installed.")
                 print("Wyrit can't register with Codex until codex is on PATH.")
-                print(f"Then run {client.plan(entry)}")
+                print(f"Then run {client.plan(app_entry)}")
                 continue
-            client.change(entry, yes=args.yes)
+            client.change(app_entry, yes=args.yes)
             client.change_skills("install", yes=args.yes)
         except OperatorError as error:
             print(error, file=sys.stderr)
@@ -327,6 +372,8 @@ def build_parser():
             command.add_argument("--yes", action="store_true")
         if name == "setup":
             command.add_argument("--print", dest="print_only", action="store_true")
+        if name == "mcp":
+            command.add_argument("--tools-from", choices=APPS)
         if name == "update":
             command.add_argument("--ref")
         if name == "uninstall":
@@ -356,7 +403,10 @@ def main(argv=None):
         if args.command == "mcp":
             from .mcp_server import main as mcp_main
 
-            return mcp_main(["--config", str(args.config)])
+            options = ["--config", str(args.config)]
+            if args.tools_from:
+                options.extend(["--tools-from", args.tools_from])
+            return mcp_main(options)
         if args.command in {"status", "doctor"}:
             return status(args, doctor=args.command == "doctor")
         if args.command == "update":

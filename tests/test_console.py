@@ -276,7 +276,8 @@ X-Desktop = { secret = "current" }
         self.assertEqual(status, 200, response)
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
-            "connected": 1, "total": 3, "runs": 4, "success_rate": .5,
+            "connected": 1, "exposed": 4, "not_used": 0, "not_running": 0,
+            "total": 3, "runs": 4, "success_rate": .5,
             "writes_denied": 2, "worklets_waiting": 1,
         })
         self.assertEqual(data["attention"], [
@@ -302,7 +303,8 @@ X-Desktop = { secret = "current" }
         self.assertEqual(status, 200)
         data = json.loads(response)
         self.assertEqual(data["headlines"], {
-            "connected": 0, "total": 0, "runs": 0, "success_rate": None,
+            "connected": 0, "exposed": 0, "not_used": 0, "not_running": 0,
+            "total": 0, "runs": 0, "success_rate": None,
             "writes_denied": 0, "worklets_waiting": 0,
         })
         for key in ("attention", "servers", "last_runs"):
@@ -498,6 +500,33 @@ assert.equal(panels.get("headlines").children.length, 4);
 assert.equal(panels.get("needs-you").children[0].textContent, "Nothing needs your attention.");
 assert.equal(panels.get("overview-servers").children[0], "No downstream servers configured.");
 assert.equal(panels.get("overview-runs").children[0], "No recorded runs.");
+
+const counters = code.slice(code.indexOf("const healthStates ="), code.indexOf("function renderServers()"));
+vm.runInContext(`let state = {servers: [], app_servers: [
+  {health: "connected"}, {health: "connecting"}, {health: "down"},
+]};` + counters, context);
+context.renderHealth();
+const healthCounts = () => panels.get("health").children.map(item => item.children[1].textContent);
+assert.deepEqual(healthCounts(), ["Connected 1", "Connecting 1", "Pending reload 0", "Down 1", "Disabled 0"]);
+vm.runInContext('state.app_servers = [{health: "not_used"}]', context);
+context.renderHealth();
+assert.ok(healthCounts().includes("Not used yet 1"));
+assert.ok(!healthCounts().includes("Connected 0"));
+const strip = () => panels.get("headlines").children[0].children[1].children[0].textContent;
+Object.assign(headlines, {connected: 1, total: 3, not_used: 0, exposed: 6});
+context.renderOverview(data);
+assert.equal(strip(), "1 connected · 6 exposed capabilities");
+Object.assign(headlines, {connected: 0, total: 3, not_used: 3, exposed: 0});
+context.renderOverview(data);
+assert.equal(strip(), "Not used yet");
+vm.runInContext('state.app_servers = [{health: "not_running"}]', context);
+context.renderHealth();
+assert.ok(healthCounts().includes("Not running 1"));
+Object.assign(headlines, {connected: 0, total: 3, not_used: 0, not_running: 3, exposed: 0});
+context.renderOverview(data);
+assert.equal(strip(), "0 connected · 0 exposed capabilities · 3 not running");
+assert.match(context.health("not_running", undefined, 100).children[1].textContent,
+  /^Not running \(last seen .+\)$/);
 
 data.servers.push({name: "Peer", transport: "http", target: "https://peer.invalid/mcp", health: "down", tools: 0});
 data.last_runs.push({run_id: "run-one", ended_at: 1, outcome: "FAILED", capabilities: ["peer.read"], duration: 1});

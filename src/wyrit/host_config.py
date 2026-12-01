@@ -10,17 +10,38 @@ from urllib.parse import urlsplit
 
 from .budgets import DEFAULTS, RunBudgets
 from .capabilities import _ID
+from .capture import contains_credential
 from .credentials import DESKTOP_TYPES, REMOTE_TYPES, SERVER_TYPES, Credentials, Reference, StoreConfig, valid_name
 from .mcp_adapter import _TOOL_NAME
 
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_KEY_PARTS = re.compile(r"[_ .-]+|(?<=[a-z])(?=[A-Z])")
+_CREDENTIAL_PARTS = {
+    "TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "PASS", "AUTH",
+    "CREDENTIAL", "CREDENTIALS", "PAT", "PWD", "PGPASS",
+}
+_CREDENTIAL_SUFFIXES = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "CREDENTIALS")
 
 
-CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials"}
+def _names_credential(key: str) -> bool:
+    for part in _ENV_KEY_PARTS.split(key):
+        part = part.upper()
+        # MONKEY is a plain word that happens to end in KEY.
+        if part in _CREDENTIAL_PARTS or (part != "MONKEY" and part.endswith(_CREDENTIAL_SUFFIXES)):
+            return True
+    return False
+
+
+def _is_secret_env(key, value, secret_keys):
+    return key in secret_keys or _names_credential(key) or contains_credential(value)
+
+
+CONFIG_KEYS = {"servers", "limits", "ledger_path", "worklets_path", "credentials", "app_tools"}
 SERVER_KEYS = {"namespace", "transport", "expose", "exclude", "limits", "deny_writes", "capabilities", "enabled"}
 TRANSPORT_KEYS = {"stdio": {"command", "args"}, "http": {"url", "headers"}}
+APP_TOOLS_KEYS = {"enabled", "exclude", "secret_keys", "policy"}
 POLICY_KEYS = {"classification", "deny_writes"}
 CREDENTIAL_KEYS = {"default", "stores"}
 STORE_KEYS = {"type", "cache_seconds"}
@@ -56,6 +77,9 @@ class ServerConfig:
     enabled: bool = True
     exclude: tuple[str, ...] = ()
 
+    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    source: str | None = None
+
     @property
     def selected_tools(self):
         if self.expose is None:
@@ -71,6 +95,14 @@ class HostConfig:
     ledger_path: Path | None = None
     worklets_path: Path | None = None
     credentials: Credentials = field(default_factory=Credentials)
+
+    app_tools_enabled: bool = True
+    app_tools_exclude: tuple[str, ...] = ()
+    app_tools_report: tuple[str, ...] = ()
+    app_tools_notice: str | None = None
+    app_tools_secret_keys: tuple[str, ...] = ()
+
+    app_tools_policy: dict = field(default_factory=dict)
 
     def budgets(self):
         return RunBudgets(dict(self.limits), {s.namespace: dict(s.limits) for s in self.servers})
@@ -280,23 +312,26 @@ def _write_policy(table, location, expose):
     deny_writes = table.get("deny_writes", True)
     if type(deny_writes) is not bool:
         raise ConfigError(f"{location}.deny_writes: expected a boolean")
-    policies = table.get("capabilities", {})
+    return {
+        "deny_writes": deny_writes,
+        "capabilities": _tool_policies(table.get("capabilities", {}), f"{location}.capabilities", expose),
+    }
+
+
+def _tool_policies(policies, location, expose=None, *, allowed=POLICY_KEYS):
     if not isinstance(policies, dict):
-        raise ConfigError(f"{location}.capabilities: expected a table")
+        raise ConfigError(f"{location}: expected a table")
     for name, policy in policies.items():
         if (not isinstance(name, str) or not _TOOL_NAME.fullmatch(name)
                 or (expose is not None and name not in expose)):
-            raise ConfigError(f"{location}.capabilities: expected an exposed MCP tool name")
-        tool = f"{location}.capabilities.{name!r}"
-        _keys(policy, POLICY_KEYS, tool)
+            raise ConfigError(f"{location}: expected an exposed MCP tool name")
+        tool = f"{location}.{name!r}"
+        _keys(policy, allowed, tool)
         if "classification" in policy and policy["classification"] not in ("read", "write"):
             raise ConfigError(f"{tool}.classification: expected 'read' or 'write'")
         if "deny_writes" in policy and type(policy["deny_writes"]) is not bool:
             raise ConfigError(f"{tool}.deny_writes: expected a boolean")
-    return {
-        "deny_writes": deny_writes,
-        "capabilities": {name: dict(policy) for name, policy in policies.items()},
-    }
+    return {name: dict(policy) for name, policy in policies.items()}
 
 
 def _server(name, table, environ, secrets, credentials, *, resolve_environment=None):
@@ -395,7 +430,31 @@ def load_config(path, *, resolve_environment=True, test_server=None) -> HostConf
             raise ConfigError(f"servers.{name!r}.namespace: duplicate namespace")
         namespaces.add(server.namespace)
         servers.append(server)
-    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, worklets_path, credentials)
+    app_tools = data.get("app_tools", {})
+    _keys(app_tools, APP_TOOLS_KEYS, "app_tools")
+    enabled = app_tools.get("enabled", True)
+    exclude = app_tools.get("exclude", [])
+    secret_keys = app_tools.get("secret_keys", [])
+    if type(enabled) is not bool:
+        raise ConfigError("app_tools.enabled must be a boolean.")
+    if not isinstance(exclude, list) or any(not isinstance(name, str) or not name for name in exclude):
+        raise ConfigError("app_tools.exclude must be a list of server names.")
+    if not isinstance(secret_keys, list) or any(
+        not isinstance(key, str) or not _ENV_NAME.fullmatch(key) for key in secret_keys
+    ):
+        raise ConfigError("app_tools.secret_keys must be a list of environment variable names.")
+    policies = app_tools.get("policy", {})
+    if not isinstance(policies, dict):
+        raise ConfigError("app_tools.policy must be a table.")
+    app_policies = {}
+    for name, policy in policies.items():
+        location = f"app_tools.policy.{name!r}"
+        _keys(policy, {"tools"}, location)
+        app_policies[name] = _tool_policies(policy.get("tools", {}), f"{location}.tools",
+                                           allowed={"classification"})
+    return HostConfig(tuple(servers), frozenset(secrets), limits, ledger_path, worklets_path,
+                      credentials, enabled, tuple(exclude), app_tools_secret_keys=tuple(secret_keys),
+                      app_tools_policy=app_policies)
 
 
 def validate_config(config):
@@ -454,6 +513,13 @@ def validate_config(config):
                     raise ConfigError("config.servers: invalid resolved HTTP header")
         else:
             raise ConfigError("config.servers: invalid resolved transport")
+        if server.env and (server.transport != "stdio" or not server.source
+                           or any(not isinstance(key, str) or not _ENV_NAME.fullmatch(key)
+                                  or not isinstance(value, str) or "\0" in value
+                                  or (value and _is_secret_env(key, value, config.app_tools_secret_keys)
+                                      and value not in config.secrets)
+                                  for key, value in server.env)):
+            raise ConfigError("Invalid app server environment.")
         _server(server.name, table, {}, set(), config.credentials)
         if server.transport == "http":
             _require_https_for_headers(server.url, server.headers, f"servers.{server.name!r}")

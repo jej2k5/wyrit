@@ -43,7 +43,7 @@ class Python311Tests(unittest.TestCase):
     def test_skills_with_single_part_resource_paths(self):
         package = ROOT / "src" / "wyrit"
         with patch("src.wyrit.worklet_skills.files", return_value=SinglePartResource(package)):
-            for name in ("record-a-worklet", "make-a-worklet"):
+            for name in ("record-a-worklet", "make-a-worklet", "use-wyrit"):
                 with self.subTest(name=name):
                     expected = (package / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
                     self.assertEqual(skill_text(name), expected)

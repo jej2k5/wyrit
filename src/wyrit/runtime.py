@@ -54,7 +54,7 @@ class _RunCancelled(Exception):
 def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None,
                    cancel_event=None, budgets=None, ledger_path=None, tracks_send=False, _capture=None,
                    worklet=None, arguments=None, ledger_sink=None, context_id=None,
-                   local_echo=True, isolate_dispatch=False):
+                   local_echo=True, isolate_dispatch=False, notice=None):
     """Run an async function body once, with optional cancellation via threading.Event."""
     if not isinstance(source, str):
         raise TypeError("JavaScript source must be a string")
@@ -106,6 +106,7 @@ def run_javascript(source, *, run_id, authorization, timeout=None, dispatch=None
             "run_id": run_id,
             **reference,
             **(worklet or {}),
+            **({"notice": notice} if notice else {}),
             "started_at": started,
             "ended_at": ended,
             "outcome": result.status,
