@@ -98,6 +98,8 @@ Wyrit lets agents discover capabilities, compose them in JavaScript and run that
    Credentials, Worklets, Runs and MCPxy pairing on the new frame, with one label table and no jargon.
 51. Control room, part 4: phones, docs, demo and release notes
    Phone layout, the accessibility pass, updated docs and demo tours, and a CHANGELOG.
+52. How-to guides
+   One short guide per job: install and connect, app servers, credentials, allowing writes, big jobs, worklets, reading runs, MCPxy, updating and troubleshooting.
 
 Wyrit stands alone; MCPxy is an optional pairing with no coupling in code. Phases 12 and 13 come before the measurement so the benchmark runs can be watched in the console. The phase 14 benchmark (2026-11-23) showed Wyrit winning on heavy work (a 30-call fan-out at half the cost of direct tool calls, and 4.3x cheaper and 3.3x faster with a finished script) and losing on small tasks (34 to 65% dearer, about twice as slow). The operator chose to re-plan around that: phases 15 to 17 act on the finding and measure again; phases 18 to 20 run only if phase 17 holds up. Phase 18 makes Wyrit embeddable in products that own identity and audit (first intended user: the HONA data agent, which runs every tool on behalf of the signed-in user); that makes phase 19's container verification a gate rather than a nice-to-have.
 
@@ -124,6 +126,7 @@ The py311 milestone is phase 42.
 The app-tools milestone is phase 46.
 The cleanup milestone is phase 47.
 The control-room milestone is phase 51.
+The how-tos milestone is phase 52.
 
 Before phase 13, the operator: Run the console against a real MCP server; add it, expose tools, set a write policy; confirm the TOML matches; sign off the look and flow.
 Before phase 18, the operator: Run bench calibrate and approve the projected usage; run the full benchmark (three approaches); go if Wyrit is within about 10% of direct on small tasks and recipes keep at least a 3x cost win on the fan-outs, otherwise stop and rethink.
