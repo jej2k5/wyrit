@@ -1,6 +1,7 @@
 """Serve the real console with a temporary, offline host and fictional state."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -81,7 +82,9 @@ class FictionalServer:
 
     def dispatch(self, capability_id, args, *, deadline, admit):
         capability = next(tool for tool in self.capabilities if tool.id == capability_id)
-        if capability.classification == "write" and self.config.deny_writes:
+        tool = capability.adapter_metadata["tool_name"]
+        denied = self.config.capabilities.get(tool, {}).get("deny_writes", self.config.deny_writes)
+        if capability.classification == "write" and denied:
             raise CallError("DENIED", dispatched=False, audit_reason="WRITE_POLICY")
         if args != {} and (capability_id != "tickets.list-open" or args != TICKET_QUERY):
             raise CallError("INVALID_ARGUMENTS", dispatched=False)
@@ -107,6 +110,23 @@ class DemoHost(ConfiguredHost):
             self._update(slot, "connected", adapter=FictionalServer(server))
             CaptureStore(self.ledger_path).configure((server.name, server.namespace), 3600)
 
+    def reload(self, config):
+        # Configuration.apply uses this for the fictional write settings and for rollback.
+        if isinstance(config, Path):
+            config = load_config(config, resolve_environment=False)
+        with self._lock:
+            servers = {server.name: server for server in config.servers}
+            if servers.keys() != self._servers.keys():
+                raise ConfigError("Only write settings can be changed for demo servers.")
+            for name, slot in self._servers.items():
+                current = slot.config
+                unchanged = replace(servers[name], deny_writes=current.deny_writes,
+                                    capabilities=current.capabilities)
+                if unchanged != current:
+                    raise ConfigError("Only write settings can be changed for demo servers.")
+            for name, slot in self._servers.items():
+                slot.config = slot.adapter.config = servers[name]
+
     def scan(self, source, *, occurrences=False):
         # The demo can review only its bundled scripts. It never executes source.
         if source not in self.scripts:
@@ -120,7 +140,7 @@ class DemoHost(ConfiguredHost):
             raise ValueError("Use the bundled demo input schema.")
 
     def record_run(self, capability, *, recordings=None, session=None, worklet=None):
-        run_id = uuid4().hex
+        run_id = uuid4().hex + uuid4().hex
         arguments = TICKET_QUERY if capability == "tickets.list-open" else {}
         source = f'return await tools.call("{capability}", {json.dumps(arguments)});'
         self.scripts[source] = [capability]

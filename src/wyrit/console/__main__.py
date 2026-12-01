@@ -85,7 +85,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def parse_request(self):
         return super().parse_request() and self.valid_host()
 
-    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None, *, location=None):
+    def reply(self, status, content, media="application/json; charset=utf-8", nonce=None, *,
+              location=None, cache_control="no-store"):
         if self.request_version == "HTTP/0.9":
             self.request_version = "HTTP/1.0"
         nonce = nonce or secrets.token_urlsafe(24)
@@ -103,7 +104,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
                          "font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Connection", "close")
@@ -138,7 +139,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         elif self.path == "/assets/favicon.svg":
             self.reply(200, ASSETS.joinpath("favicon.svg").read_bytes(), "image/svg+xml")
         elif self.path == FONT:
-            self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2")
+            self.reply(200, ASSETS.joinpath(FONT.rsplit("/", 1)[1]).read_bytes(), "font/woff2",
+                       cache_control="public, max-age=86400")
         elif self.path == "/api/cli-status":
             self.run_configuration(self.cli_status)
         elif self.path == "/api/overview":
@@ -449,8 +451,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 store.configure(key, request.get("seconds"))
             return {"message": "Capture settings saved."}
-        if self.server.demo:
-            raise ConfigError("Server and policy changes are disabled in the demo.")
+        if self.server.demo and action != "write_policies":
+            raise ConfigError("Only write settings can be changed for demo servers.")
         return self.server.configuration.apply(request)
 
     def run_configuration(self, operation):

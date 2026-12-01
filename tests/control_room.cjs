@@ -82,7 +82,7 @@ assert.equal(pill(data), "All clear ok");
 data.attention.push({kind: "worklet", name: "review-me"});
 assert.equal(pill(data), "1 thing needs you warn");
 context.renderStatus(data);
-assert.equal(document.getElementById("status-facts").children.length, 3);
+assert.equal(document.getElementById("status-facts").children.length, 4);
 data.attention.push({kind: "credential", name: "service", store: null, state: "Never tested"});
 assert.equal(pill(data), "2 things need you warn");
 data.servers.push({name: "peer", health: "down", tools: 0});
@@ -99,7 +99,7 @@ data.servers.push(
 context.renderStatus(data);
 assert.deepEqual(panels.get("status-facts").children.slice(0, 3)
   .map(fact => fact.children.map(child => child.textContent).join("")),
-["2 servers connected", "1 of 2 can write", "2 need you"]);
+["2 servers connected", "1 of 2 can write", "2 waiting for you"]);
 assert.equal(panels.get("status-facts").children.at(-1).textContent, "No runs yet");
 context.renderOverview(data);
 const entries = panels.get("needs-you").children[0].children;
@@ -114,14 +114,14 @@ assert.equal(serverCards[3].children[1].className, "write-state muted");
 assert.equal(serverCards.at(-1).children[0].textContent, "From your apps · 1 server");
 context.renderActivity(data);
 for (const [id, value] of [
-  ["overview-runs", "No recent calls."],
-  ["needs-you", "Nothing needs your attention."],
-  ["overview-servers", "No servers configured."],
+  ["overview-runs", "No recent calls. Open Runs to check older calls."],
+  ["needs-you", "Nothing needs your attention. Check Live activity for recent calls."],
+  ["overview-servers", "No servers configured. Open Servers to add a server."],
 ]) {
   context.renderOverview({...data, attention: [], servers: []});
   const empty = panels.get(id).children[0];
   assert.equal(empty.textContent, value);
-  assert.equal(empty.role, "status");
+  assert.equal(empty.role, undefined);
 }
 
 vm.runInContext('state.app_servers = [{health: "connected"}, {health: "down"}, {health: "not_running"}]', context);
@@ -200,9 +200,12 @@ async function deliberateWrites() {
   const control = (root, name) => descendants(root).find(item => item.tagName === "BUTTON" && item.textContent === name);
   const click = (root, name) => control(root, name).dispatchEvent({type: "click"});
   const choose = (name, value) => {
-    const field = descendants(writeDialog).find(item => item.tagName === "LABEL" && item.textContent === name);
-    field.firstElementChild.value = value;
-    field.firstElementChild.dispatchEvent({type: "change"});
+    const field = descendants(writeDialog).find(item => item.tagName === "FIELDSET" && item.firstElementChild.textContent === name);
+    for (const label of field.children.slice(1)) {
+      const input = label.firstElementChild;
+      input.checked = input.value === value;
+      if (input.checked) input.dispatchEvent({type: "change"});
+    }
   };
 
   context.openWriteDialog(server, "original", trigger);

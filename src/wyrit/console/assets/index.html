@@ -12,12 +12,13 @@
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="status-line">
   <strong class="brand"><span class="brand-mark" aria-hidden="true">{w}</span>wyrit</strong>
-  <div id="overall-state" class="state-pill muted" role="status">◐ Checking…</div>
+  <div id="overall-state" class="state-pill muted">◐ Checking…</div>
   <div id="status-facts" class="status-facts"></div>
   <span class="live-marker muted">Live · updates every 5 s</span>
   <div class="theme" id="theme" role="radiogroup" aria-label="Theme"></div>
 </header>
 <nav aria-label="Console">
+  <label class="page-menu">Console page<select id="console-page"></select></label>
   <a href="/" data-target="overview">Overview</a>
   <a href="/servers" data-target="servers">Servers</a>
   <a href="/credentials" data-target="credentials">Credentials</a>
@@ -32,7 +33,8 @@
     <button class="primary" id="add" type="button" hidden>Add server</button>
   </div></div>
   <div id="health" class="health" hidden aria-label="Server health"></div>
-  <p id="message" role="status" aria-live="polite" hidden></p>
+  <p id="announcement" class="visually-hidden" role="status"></p>
+  <p id="message" hidden></p>
   <div id="write-status" role="status" aria-live="polite"></div>
   <dialog id="write-dialog" class="action-dialog" aria-labelledby="write-dialog-title"></dialog>
   <dialog id="remove-dialog" class="action-dialog" aria-labelledby="remove-dialog-title"></dialog>
@@ -42,6 +44,7 @@
         <div id="overview-intro" class="overview-intro" hidden>
           <h2>Find. Compose. Run. <em>Reuse.</em></h2>
           <p>Wyrit lets agents run scripts that call your MCP tools in a sandbox.</p>
+          <p>Run this command to connect your apps and tools.</p>
           <code>$ wyrit setup</code>
         </div>
         <h2>Needs you</h2>
@@ -74,7 +77,7 @@
             <button class="primary" type="submit">Save server</button>
             <button id="cancel" type="button">Cancel</button>
           </div>
-          <p id="editor-message" role="status" aria-live="polite" hidden></p>
+          <p id="editor-message" hidden></p>
         </form>
       </section>
     </div>
@@ -154,7 +157,7 @@
       <button type="submit">Apply filters</button>
       <a href="/runs">Clear filters</a>
     </form>
-    <p id="monitor-message" role="status" hidden></p>
+    <p id="monitor-message" hidden></p>
     <div class="run-headings" aria-hidden="true">
       <span>Time</span><span>Outcome</span><span>Worklet or tool</span><span>Duration</span><span>Run ID</span>
     </div>

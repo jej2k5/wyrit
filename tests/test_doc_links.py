@@ -1,7 +1,9 @@
 """Check local Markdown links and headings in the checkout."""
 
+import json
 from pathlib import Path
 import re
+import tomllib
 import unittest
 from urllib.parse import unquote, urlsplit
 
@@ -37,6 +39,14 @@ def archived_target(path, target):
 
 
 class DocumentationLinksTests(unittest.TestCase):
+    def test_unreleased_notes_and_versions(self):
+        notes = (ROOT / "CHANGELOG.md").read_text()
+        self.assertEqual(re.findall(r"^## (.+)$", notes, re.MULTILINE),
+                         ["0.3.0 (unreleased)", "0.2.1", "0.2.0", "0.1.0"])
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+        package = json.loads((ROOT / "package.json").read_text())
+        self.assertEqual(project["version"], package["version"])
+
     def test_relative_links_and_headings(self):
         for page in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md")]:
             for match in LINK.finditer(FENCE.sub("", page.read_text())):

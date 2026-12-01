@@ -2,9 +2,9 @@
   "title": "Review and approve a worklet",
   "steps": [
     {
-      "name": "Open the pending worklet",
+      "name": "Open the Harbor ticket review",
       "open": "/worklets#worklet-harbor-ticket-triage",
-      "expect": "Recorded step 1",
+      "expect": "Dropped",
       "hold": 2
     },
     {

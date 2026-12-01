@@ -64,6 +64,11 @@ class ConsoleTests(unittest.TestCase):
         with HTTPResponse(MemorySocket(socket.output.getvalue())) as response:
             response.begin()
             content = response.read()
+            cache = response.getheader("Cache-Control")
+            if path == "/assets/jetbrains-mono-latin.woff2":
+                self.assertRegex(cache, r"\bmax-age=[1-9]\d*\b")
+            else:
+                self.assertEqual(cache, "no-store")
             csp = response.getheader("Content-Security-Policy")
             self.assertIn("default-src 'none'", csp)
             self.assertIn("font-src 'self'", csp)
@@ -388,15 +393,15 @@ X-Desktop = { secret = "current" }
         from playwright.sync_api import expect, sync_playwright
 
         pages = {
-            "/": "Nothing needs your attention.",
-            "/servers": "No servers configured.",
-            "/credentials": "No credentials found.",
-            "/mcpxy": "No live checks recorded.",
-            "/capabilities": "No tools match.",
-            "/policy": "No tools match.",
-            "/worklets": "No worklets waiting for review.",
-            "/runs": "No recorded runs.",
-            "/monitor": "No recorded runs.",
+            "/": "Nothing needs your attention. Check Live activity for recent calls.",
+            "/servers": "No servers configured. Open Servers to add a server.",
+            "/credentials": "No credentials found. Use a store above to add a credential.",
+            "/mcpxy": "No live checks recorded. Save a pairing to run a live check.",
+            "/capabilities": "No tools match. Clear the search to see all tools.",
+            "/policy": "No tools match. Clear the search to see all tools.",
+            "/worklets": "No worklets waiting for review. Open Runs to save a worklet from a run.",
+            "/runs": "No recorded runs. Run a tool from your agent to see it here.",
+            "/monitor": "No recorded runs. Run a tool from your agent to see it here.",
         }
         base = "http://127.0.0.1:4790"
         self.enterContext(patch.object(self.host, "_ledger_path", self.directory / "empty-runs.jsonl"))
@@ -486,7 +491,8 @@ X-Desktop = { secret = "current" }
 
             page.route(base + "/api/overview", lambda route: route.abort())
             page.goto(base + "/")
-            expect(page.get_by_role("status").filter(has_text="Could not reach the console.")).to_be_visible()
+            expect(page.locator("#announcement")).to_have_text("Could not reach the console. Try again.")
+            expect(page.locator("#message")).to_be_visible()
             self.assertEqual(errors, [])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for console rendering tests")
@@ -1080,10 +1086,9 @@ assert.equal(fields.children[2].textContent, "sample_tool");
 assert.equal(fields.children[4].textContent, "abcdef01");
 assert.equal(fields.children[4].className, "mono");
 assert.equal(fields.children[1].children[1].className, undefined);
-assert.equal(fields.children[5].textContent, "  const a = 1;");
+assert.equal(fields.children.length, 5);
 assert.equal(fields.children[1].children[1].textContent, "Succeeded");
-assert.equal(fields.children[5]["aria-hidden"], "true");
-assert.equal(summary["aria-label"], "1970-01-01T00:00:02.000Z, Succeeded, run abcdef01");
+assert.equal(summary["aria-label"], "1970-01-01T00:00:02.000Z, Succeeded, sample_tool, 1 s, run abcdef01");
 assert(!summary.contains(select));
 assert(!fields.children[0].textContent.includes("\n"));
 assert.equal(context.elapsed(.0008), "0.8 ms");
@@ -1121,6 +1126,7 @@ assert.equal(complete.textContent, "Complete");
 const [steps, inputs] = panel.children.filter(child => child.tag === "table");
 assert.equal(steps.rows[0][3], "Kept");
 assert.equal(steps.rows[1][1].textContent, "Failed");
+assert.equal(steps.rows[1][1].children[0].textContent, result.recording.steps[1].run_id.slice(0, 8));
 assert.equal(steps.rows[1][2].children[0].textContent, "tickets.close-ticket Blocked");
 assert.equal(steps.rows[1][3], "Dropped");
 assert.deepEqual(Array.from(inputs.rows[0]), ["queue", '"Harbor support"', "1"]);
@@ -1133,6 +1139,12 @@ const rendered = JSON.parse(raw.children[1].textContent);
 assert.deepEqual(rendered.draft, result.draft);
 assert.equal(rendered.recording.steps[0].outcome, "Succeeded");
 assert.equal(rendered.recording.steps[1].calls[0].outcome, "Blocked");
+const missingId = "a".repeat(64);
+result.recording.missing_runs = result.draft.missing_runs = [missingId];
+vm.runInContext("showRecording(result);", context);
+const details = panel.children.find(child => child.tag === "details").children[1].textContent;
+assert(!details.includes(missingId));
+assert.equal(JSON.parse(details).draft.missing_runs[0], missingId.slice(0, 8));
 """
         rendered = subprocess.run(["node", "-", str(asset), json.dumps(result)], input=script,
                                   text=True, capture_output=True)

@@ -18,7 +18,7 @@ codex mcp add wyrit -- /absolute/path/to/wyrit mcp --config /absolute/path/to/wy
 
 Wyrit uses supported MCP servers already configured in the app that launches it. Restart the app after setup. Use Wyrit for multi-step work, lists, cross-server jobs, and changes. Use the app’s direct tools for a quick lookup.
 
-See the console with fictional data and no setup.
+Open `wyrit console` to check server health, review worklets, and inspect runs. Use **Change** on a server's write block to review and confirm write access. Try the same pages with fictional data and no setup.
 
 ```sh
 wyrit demo
@@ -30,6 +30,7 @@ wyrit demo
 - [Worklets](docs/WORKLETS.md)
 - [Credentials](docs/CREDENTIALS.md)
 - [Reference](docs/REFERENCE.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
